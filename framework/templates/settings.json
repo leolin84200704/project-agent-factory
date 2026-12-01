@@ -37,6 +37,12 @@
             "type": "command",
             "command": "{factory_path}/framework/hooks/require-factcheck-receipt.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "if": "Bash(git push*)",
+            "command": "{factory_path}/framework/hooks/block-foreground-wait.sh",
+            "timeout": 5
           }
         ]
       },

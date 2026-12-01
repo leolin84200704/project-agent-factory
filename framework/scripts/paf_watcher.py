@@ -184,6 +184,48 @@ class ReviewerOutageError(RuntimeError):
     """Raised strictly on subprocess timeout or recognized API quota/5xx error on stderr."""
 
 
+AGY_QUEUE_WAIT_SEC = 3600
+AGY_QUEUE_POLL_SEC = 2.0
+
+
+def _agy_queue_lock_path() -> Path:
+    override = os.environ.get("PAF_AGY_LOCK")
+    return Path(override).expanduser() if override else Path.home() / ".local" / "state" / "paf" / "agy.lock"
+
+
+@contextlib.contextmanager
+def _agy_slot(max_wait_sec: float | None = None):
+    """One agy process at a time on this machine.
+
+    Three consensus runs started together on 2026-12-01 each launched agy at once, and two of the three
+    hit the 660 s review timeout; run one after another, the same reviews finished. The wait in this queue
+    happens before the reviewer starts, so it does not count against the review timeout.
+    """
+    path = _agy_queue_lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    limit = AGY_QUEUE_WAIT_SEC if max_wait_sec is None else max_wait_sec
+    started = time.monotonic()
+    announced = False
+    with open(path, "a+") as handle:
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                waited = time.monotonic() - started
+                if waited >= limit:
+                    raise ReviewerOutageError(f"agy queue: another agy run held the slot for {int(waited)}s")
+                if not announced:
+                    print("[paf] another agy run is in progress on this machine; waiting for it to finish",
+                          file=sys.stderr, flush=True)
+                    announced = True
+                time.sleep(AGY_QUEUE_POLL_SEC)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 CREDENTIAL_LEAK_PATTERNS = (
     re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
@@ -1177,15 +1219,16 @@ def run_agy_review(
     cmd.append(f"-p={eff_prompt}")
 
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=worktree,
-            env=_scrubbed_reviewer_env("gemini"),
-            text=True,
-            capture_output=True,
-            timeout=timeout_sec,
-            check=False,
-        )
+        with _agy_slot():
+            proc = subprocess.run(
+                cmd,
+                cwd=worktree,
+                env=_scrubbed_reviewer_env("gemini"),
+                text=True,
+                capture_output=True,
+                timeout=timeout_sec,
+                check=False,
+            )
     except subprocess.TimeoutExpired as exc:
         err = ReviewerOutageError(f"agy timed out after {timeout_sec}s")
         err.spawned_session_id = _find_agy_session_by_nonce(pre_ids, agy_nonce)  # type: ignore[attr-defined]
@@ -1341,15 +1384,16 @@ def run_agy_author_turn(
     cmd.append(f"-p={eff_prompt}")
 
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=worktree,
-            env=_scrubbed_reviewer_env("gemini"),
-            text=True,
-            capture_output=True,
-            timeout=timeout_sec,
-            check=False,
-        )
+        with _agy_slot():
+            proc = subprocess.run(
+                cmd,
+                cwd=worktree,
+                env=_scrubbed_reviewer_env("gemini"),
+                text=True,
+                capture_output=True,
+                timeout=timeout_sec,
+                check=False,
+            )
     except subprocess.TimeoutExpired as exc:
         err = ReviewerOutageError(f"agy author session timed out after {timeout_sec}s")
         err.spawned_session_id = _find_agy_session_by_nonce(pre_ids, agy_nonce)  # type: ignore[attr-defined]
