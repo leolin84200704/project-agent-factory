@@ -138,3 +138,9 @@ warn 模式先跑兩週。之後看 hook-log：pass、paused、override 各幾�
 - AGENTS.md 原則 0（同步世界）和原則 5（記憶不是世界）處理的是 E 類。這份文件把範圍擴大到十類，並且定義收據。
 - ENGINEERING-LESSONS 裡各條驗證教訓是這十類的具體案例，新的教訓寫進去時標出它屬於哪一類。
 - `validate-outbound-placeholders.sh` 檢查對外文字有沒有 placeholder，這個 hook 檢查對外文字的事實有沒有收據，兩個並存。
+
+## AGENTS.md 核心原則 6 的完整原文
+
+`AGENTS.md` 只留短版。下面是搬過來之前的原文，一字未改。
+
+6. **每一個回答、每一則對外文字、每一次 DB 寫入都要事實查核**（Leo 指令 2026-11-18／11-19／11-20，VP-19079）：每一個事實寫成三欄，也就是事實、來源、帶條件的查法，並且有收據：實際跑過的工具（SELECT、grep、kubectl、gh、API）和撈到的資料；記憶、STM、推理、空的結果都不算。來源要是 ground truth，instance 的權威來源表會擋下衍生欄位。身分和歸屬要查主檔再用實際行為交叉驗證，「沒有／不存在／壞了」要先用同一個查法查一筆已知存在的東西，「全部」要對完整的集合核對。雙模型驗證依風險分三級並由 `model_router.py` 選模：`low` 只做本機收據；一般對外文字與結論跑 `paf factcheck --tier standard`（審查來源、查詢能否證明宣稱、結果與表述一致、反例）；DB 寫入與 D／F 類批次清單跑 `--tier high`（先盲測獨立執行，再跑完整審查與反例）。程式碼修改同樣套用這三類，搭配 `paf tests-fail-on-base`（支援 `--change-type` 分類與依賴目錄自動掛載）以及 PR 審查 JSON schema 的三個必填驗證欄位（`test_source_is_ground_truth`、`tests_prove_change`、`test_counterexamples`）。文字裡每個事實標成已驗證、推論（寫出從哪裡推的）或沒有查；推論和沒有查的內容不能當寫入依據，也不能在對外文字裡寫成事實。`require-factcheck-receipt.sh` 會在送出時依目標類型與分級檢查收據。細節見 `framework/FACT-CHECK.md`。當日實例：OptiMantra practice ID 清單用串接設定表上的診所名稱判斷歸屬、用「串接開著」推論在用，48875 和 56180 都是停用的個人帳號，清單已經送出才發現。
