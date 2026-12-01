@@ -657,8 +657,10 @@ def call_verifier(family: str, model: str, effort: str | None, prompt: str, sche
                        "--model", model, f"-p={prompt}"]
                 if effort:
                     cmd[-1:-1] = ["--effort", effort]
-                proc = subprocess.run(cmd, cwd=empty_dir, env=pw._scrubbed_reviewer_env("gemini"),
-                                      capture_output=True, text=True, timeout=timeout)
+                # Concurrent agy runs on one machine time out; share the consensus reviewers' queue.
+                with pw._agy_slot():
+                    proc = subprocess.run(cmd, cwd=empty_dir, env=pw._scrubbed_reviewer_env("gemini"),
+                                          capture_output=True, text=True, timeout=timeout)
             else:
                 # The verifier needs no files. Read stays available only so the CLI can finish a
                 # structured-output turn; the allow rules and deny settings confine it to the empty
