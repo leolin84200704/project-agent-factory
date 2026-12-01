@@ -64,33 +64,69 @@ with tempfile.TemporaryDirectory() as tmp:
     with pw._agy_slot(max_wait_sec=0.3):
         check("the slot is free again after the holder leaves", True)
 
-    # run_agy_review itself goes through the queue: two calls with a slow fake agy must not overlap
-    log = tmp_path / "agy-times.log"
-    fake = tmp_path / "agy"
-    fake.write_text(
-        "#!/bin/bash\n"
-        f"python3 -c 'import time;print(\"start\",time.time())' >> {log}\n"
-        "sleep 0.6\n"
-        f"python3 -c 'import time;print(\"end\",time.time())' >> {log}\n"
-        "echo '{}'\n", encoding="utf-8")
-    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     work = tmp_path / "wt"
     work.mkdir()
 
-    def review() -> None:
-        try:
-            pw.run_agy_review(agy_bin=str(fake), worktree=work, prompt="x", timeout_sec=30, resume_session_id="s1")
-        except Exception:
-            pass  # the fake prints no review; only the timing matters here
+    def fake_agy(name: str) -> tuple[pathlib.Path, pathlib.Path]:
+        """A slow agy stand-in that records when it starts and ends."""
+        log = tmp_path / f"{name}.log"
+        fake = tmp_path / name / "agy"
+        fake.parent.mkdir()
+        fake.write_text(
+            "#!/bin/bash\n"
+            f"python3 -c 'import time;print(\"start\",time.time())' >> {log}\n"
+            "sleep 0.6\n"
+            f"python3 -c 'import time;print(\"end\",time.time())' >> {log}\n"
+            "echo '{}'\n", encoding="utf-8")
+        fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+        return fake, log
 
-    calls = [threading.Thread(target=review) for _ in range(2)]
-    for t in calls:
-        t.start()
-    for t in calls:
-        t.join()
-    events = [line.split() for line in log.read_text(encoding="utf-8").splitlines()]
-    order = [e[0] for e in sorted(events, key=lambda e: float(e[1]))]
-    check("two run_agy_review calls ran one after the other", order == ["start", "end", "start", "end"])
+    def ran_in_turn(calls: list, log: pathlib.Path) -> bool:
+        def quiet(fn) -> None:
+            try:
+                fn()
+            except Exception:
+                pass  # the fake prints no review or claims; only the timing matters here
+        threads = [threading.Thread(target=quiet, args=(fn,)) for fn in calls]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        events = [line.split() for line in log.read_text(encoding="utf-8").splitlines()]
+        order = [e[0] for e in sorted(events, key=lambda e: float(e[1]))]
+        return order == ["start", "end"] * len(calls)
+
+    fake, log = fake_agy("review")
+
+    def review() -> None:
+        pw.run_agy_review(agy_bin=str(fake), worktree=work, prompt="x", timeout_sec=30, resume_session_id="s1")
+
+    check("two run_agy_review calls ran one after the other", ran_in_turn([review, review], log))
+
+    fake, log = fake_agy("author")
+
+    def author_turn() -> None:
+        pw.run_agy_author_turn(agy_bin=str(fake), worktree=work, prompt="x", timeout_sec=30,
+                               resume_session_id="s1")
+
+    check("two run_agy_author_turn calls ran one after the other", ran_in_turn([author_turn, author_turn], log))
+
+    # A dual-model paf factcheck with a gemini verifier shares the same queue as consensus reviews.
+    fc_spec = importlib.util.spec_from_file_location("factcheck", REPO_ROOT / "framework" / "scripts" / "factcheck.py")
+    fc = importlib.util.module_from_spec(fc_spec)
+    fc_spec.loader.exec_module(fc)
+    fake, log = fake_agy("mixed")
+    os.environ["PAF_AGY_BIN"] = str(fake)
+
+    def verifier() -> None:
+        fc.call_verifier("gemini", "fake-model", None, "x", {"type": "object"}, None, timeout=30)
+
+    def mixed_review() -> None:
+        pw.run_agy_review(agy_bin=str(fake), worktree=work, prompt="x", timeout_sec=30, resume_session_id="s1")
+
+    check("a factcheck verifier and a consensus review ran one after the other",
+          ran_in_turn([verifier, mixed_review], log))
+    os.environ.pop("PAF_AGY_BIN", None)
 
 print(f"\n{len(FAILS)} failed")
 sys.exit(1 if FAILS else 0)
