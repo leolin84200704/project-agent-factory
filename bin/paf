@@ -2290,7 +2290,7 @@ def cmd_ship(args: argparse.Namespace) -> int:
                 agy_effort=getattr(args, "agy_effort", None),
                 allow_same_family_fallback=allow_fb,
                 max_rounds=max_rounds,
-                review_timeout_sec=int(getattr(args, "review_timeout", 660)),
+                review_timeout_sec=int(getattr(args, "review_timeout", 1320)),
                 author_timeout_sec=int(getattr(args, "author_timeout", 1200)),
                 approved_main=bool(args.approved_main),
                 approved_governance=bool(getattr(args, "approved_governance", False)),
@@ -2799,7 +2799,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_ship.add_argument("--agy-model", default=None)
     s_ship.add_argument("--agy-effort", default=None)
     s_ship.add_argument("--max-rounds", type=int, default=None)
-    s_ship.add_argument("--review-timeout", type=int, default=660)
+    s_ship.add_argument("--review-timeout", type=int, default=1320)
     s_ship.add_argument("--author-timeout", type=int, default=1200)
     s_ship.add_argument("--allow-same-family-fallback", action="store_true")
     s_ship.add_argument("--approved-main", action="store_true")
@@ -2828,7 +2828,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_drv.add_argument("--agy-model", default=None)
     s_drv.add_argument("--agy-effort", default=None)
     s_drv.add_argument("--max-rounds", type=int, default=None)
-    s_drv.add_argument("--review-timeout", type=int, default=660)
+    s_drv.add_argument("--review-timeout", type=int, default=1320)
     s_drv.add_argument("--author-timeout", type=int, default=1200)
     s_drv.add_argument("--allow-same-family-fallback", action="store_true")
     s_drv.add_argument("--approved-main", action="store_true")
@@ -2855,7 +2855,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_watch.add_argument("--agy-model", default=None)
     s_watch.add_argument("--agy-effort", default=None)
     s_watch.add_argument("--allow-same-family-fallback", action="store_true")
-    s_watch.add_argument("--review-timeout", type=int, default=660)
+    s_watch.add_argument("--review-timeout", type=int, default=1320)
     s_watch.add_argument("--interval", type=int, default=45)
     s_watch.add_argument("--once", action="store_true")
     s_watch.add_argument("--json", action="store_true")

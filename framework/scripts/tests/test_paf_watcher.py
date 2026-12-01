@@ -142,6 +142,49 @@ def _agy_settings_only_deny_key(argv: list, key_file: pathlib.Path) -> bool:
     )
 
 
+def check_review_timeout_defaults() -> int:
+    """Review timeout defaults are 1320 s everywhere and the claim TTL outlives them."""
+    import inspect
+
+    sys.path.insert(0, str(REPO_ROOT / "framework" / "scripts"))
+    import paf_watcher  # type: ignore
+
+    failures = 0
+
+    def default(fn, name):
+        return inspect.signature(fn).parameters[name].default
+
+    got = {
+        "run_agy_review": default(paf_watcher.run_agy_review, "timeout_sec"),
+        "run_claude_review": default(paf_watcher.run_claude_review, "timeout_sec"),
+        "run_consensus_dialogue": default(paf_watcher.run_consensus_dialogue, "review_timeout_sec"),
+        "watch_repo_once": default(paf_watcher.watch_repo_once, "review_timeout_sec"),
+    }
+    bad = {k: v for k, v in got.items() if v != 1320}
+    if bad:
+        print(f"FAIL 15 review timeout defaults: {bad}")
+        failures += 1
+    else:
+        print("PASS 15 paf_watcher review timeout defaults are 1320")
+
+    review = default(paf_watcher.watch_repo_once, "review_timeout_sec")
+    ttl = default(paf_watcher.watch_repo_once, "claim_ttl_sec")
+    if ttl <= review:
+        print(f"FAIL 16 claim_ttl_sec={ttl} must exceed review_timeout_sec={review}")
+        failures += 1
+    else:
+        print("PASS 16 claim_ttl_sec exceeds review_timeout_sec")
+
+    src = PAF_BIN.read_text(encoding="utf-8")
+    found = re.findall(r'add_argument\("--review-timeout", type=int, default=(\d+)\)', src)
+    if len(found) != 3 or set(found) != {"1320"}:
+        print(f"FAIL 17 CLI --review-timeout defaults (ship, drive-consensus, watch-prs): {found}")
+        failures += 1
+    else:
+        print("PASS 17 ship, drive-consensus and watch-prs default --review-timeout to 1320")
+    return failures
+
+
 def check_key_shield_modes() -> int:
     """Shield is off by default and does not serialize sessions; PAF_SHIELD_KEY_DURING_REVIEW=1 restores it."""
     import threading
@@ -1929,6 +1972,7 @@ print(json.dumps({{"status": "DONE", "conversation_id": "", "structured_output":
         print("PASS 14 structured PR review gate enforces ground-truth source, test proof, blocking counterexamples, and secret scanning")
 
     failures += check_key_shield_modes()
+    failures += check_review_timeout_defaults()
 
     return 1 if failures else 0
 
