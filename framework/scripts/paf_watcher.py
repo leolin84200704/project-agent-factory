@@ -1151,7 +1151,7 @@ def run_agy_review(
     model: str | None = None,
     effort: str | None = None,
     resume_session_id: str | None = None,
-    timeout_sec: int = 660,
+    timeout_sec: int = 1320,
     key_file: Path | None = None,
 ) -> dict[str, Any]:
     exec_agy = _ensure_executable_binary(agy_bin, "agy")
@@ -2537,7 +2537,7 @@ def run_consensus_dialogue(
     agy_effort: str | None = None,
     allow_same_family_fallback: bool | None = None,
     max_rounds: int | None = None,
-    review_timeout_sec: int = 660,
+    review_timeout_sec: int = 1320,
     author_timeout_sec: int = 1200,
     approved_main: bool = False,
     approved_governance: bool = False,
@@ -3227,7 +3227,7 @@ def watch_repo_once(
     allow_same_family_fallback: bool | None = None,
     claim_ttl_sec: int = 1200,
     claim_settle_sec: float = 2.0,
-    review_timeout_sec: int = 660,
+    review_timeout_sec: int = 1320,
     backoff_sec: int = 180,
     author_fix_hook: Callable[[Path, dict[str, Any], dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any]:
