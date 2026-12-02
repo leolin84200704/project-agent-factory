@@ -82,6 +82,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -637,15 +638,41 @@ def _parse_payload(stdout: str) -> dict[str, Any]:
     raise RuntimeError("verifier returned no JSON object with a 'claims' list")
 
 
+# The same provider errors the consensus reviewers treat as an outage (paf_watcher.STDERR_OUTAGE_RE).
+VERIFIER_OUTAGE_RE = re.compile(
+    r"\b(?:429|500|502|503|504|529)\b|"
+    r"quota(?:\s+exhausted|\s+exceeded)?|"
+    r"rate[-_ ]?limit(?:ed|\s+exceeded)?|"
+    r"overloaded_error|resource[-_ ]?exhausted|service\s+unavailable|high\s+demand",
+    re.IGNORECASE,
+)
+DEFAULT_VERIFIER_RETRY_WAITS = (20, 60)
+
+
+def _verifier_retry_waits() -> tuple[float, ...]:
+    """Seconds to wait before each retry of a verifier call that hit a provider outage."""
+    raw = os.environ.get("PAF_FACTCHECK_VERIFIER_RETRY_WAITS")
+    if raw is None:
+        return DEFAULT_VERIFIER_RETRY_WAITS
+    try:
+        return tuple(max(0.0, float(x)) for x in raw.split(",") if x.strip())
+    except ValueError:
+        return DEFAULT_VERIFIER_RETRY_WAITS
+
+
+def _is_verifier_outage(proc: subprocess.CompletedProcess[str]) -> bool:
+    return proc.returncode != 0 and bool(VERIFIER_OUTAGE_RE.search(f"{proc.stderr or ''}\n{(proc.stdout or '')[-2000:]}"))
+
+
 def call_verifier(family: str, model: str, effort: str | None, prompt: str, schema: dict[str, Any],
                   verifier_cmd: str | None, timeout: int = 600) -> tuple[dict[str, Any], dict[str, Any]]:
     """Ask the verifier model. Returns (payload, meta). verifier_cmd replaces the model CLI (tests)."""
     meta: dict[str, Any] = {"family": family, "model": model, "effort": effort or ""}
-    if verifier_cmd:
-        proc = subprocess.run(verifier_cmd, shell=True, input=json.dumps({"prompt": prompt, "schema": schema}),
-                              capture_output=True, text=True, timeout=timeout)
-        meta["cli"] = "override"
-    else:
+
+    def invoke() -> subprocess.CompletedProcess[str]:
+        if verifier_cmd:
+            return subprocess.run(verifier_cmd, shell=True, input=json.dumps({"prompt": prompt, "schema": schema}),
+                                  capture_output=True, text=True, timeout=timeout)
         pw = _watcher()
         schema_str = json.dumps(schema, separators=(",", ":"))
         with tempfile.TemporaryDirectory(prefix="paf-factcheck-verifier-") as empty_dir:
@@ -659,28 +686,45 @@ def call_verifier(family: str, model: str, effort: str | None, prompt: str, sche
                     cmd[-1:-1] = ["--effort", effort]
                 # Concurrent agy runs on one machine time out; share the consensus reviewers' queue.
                 with pw._agy_slot():
-                    proc = subprocess.run(cmd, cwd=empty_dir, env=pw._scrubbed_reviewer_env("gemini"),
+                    return subprocess.run(cmd, cwd=empty_dir, env=pw._scrubbed_reviewer_env("gemini"),
                                           capture_output=True, text=True, timeout=timeout)
-            else:
-                # The verifier needs no files. Read stays available only so the CLI can finish a
-                # structured-output turn; the allow rules and deny settings confine it to the empty
-                # directory, so it cannot open the claims file, PHI in the working tree, or the key.
-                key_file = Path(os.environ.get("PAF_CONSENSUS_KEY_FILE")
-                                or Path.home() / ".config" / "paf" / "consensus.key")
-                allow_rules, settings_json = pw._build_claude_confinement_settings(
-                    Path(empty_dir), key_file, allow_write=False)
-                cmd = [pw._ensure_executable_binary(os.environ.get("PAF_CLAUDE_BIN", "claude"), "claude"),
-                       "-p", "--output-format", "json", "--json-schema", schema_str,
-                       "--permission-mode", "dontAsk", "--setting-sources", "user", "--tools", "Read",
-                       "--allowedTools", ",".join(allow_rules), "--settings", settings_json,
-                       "--strict-mcp-config", "--disable-slash-commands", "--max-turns", "4", "--model", model]
-                if effort:
-                    cmd += ["--effort", effort]
-                proc = subprocess.run(cmd, cwd=empty_dir, env=pw._scrubbed_reviewer_env("claude"), input=prompt,
-                                      capture_output=True, text=True, timeout=timeout)
-        meta["cli"] = family
+            # The verifier needs no files. Read stays available only so the CLI can finish a
+            # structured-output turn; the allow rules and deny settings confine it to the empty
+            # directory, so it cannot open the claims file, PHI in the working tree, or the key.
+            key_file = Path(os.environ.get("PAF_CONSENSUS_KEY_FILE")
+                            or Path.home() / ".config" / "paf" / "consensus.key")
+            allow_rules, settings_json = pw._build_claude_confinement_settings(
+                Path(empty_dir), key_file, allow_write=False)
+            cmd = [pw._ensure_executable_binary(os.environ.get("PAF_CLAUDE_BIN", "claude"), "claude"),
+                   "-p", "--output-format", "json", "--json-schema", schema_str,
+                   "--permission-mode", "dontAsk", "--setting-sources", "user", "--tools", "Read",
+                   "--allowedTools", ",".join(allow_rules), "--settings", settings_json,
+                   "--strict-mcp-config", "--disable-slash-commands", "--max-turns", "4", "--model", model]
+            if effort:
+                cmd += ["--effort", effort]
+            return subprocess.run(cmd, cwd=empty_dir, env=pw._scrubbed_reviewer_env("claude"), input=prompt,
+                                  capture_output=True, text=True, timeout=timeout)
+
+    # A provider outage says nothing about the claims. The wait happens outside the agy slot, so
+    # another run on this machine can use the slot meanwhile.
+    waits = _verifier_retry_waits()
+    attempts = 0
+    while True:
+        proc = invoke()
+        attempts += 1
+        if not _is_verifier_outage(proc) or attempts > len(waits):
+            break
+        print(f"[paf] verifier provider error (attempt {attempts} of {len(waits) + 1}); "
+              f"retrying in {waits[attempts - 1]:g}s", file=sys.stderr, flush=True)
+        time.sleep(waits[attempts - 1])
+    meta["cli"] = "override" if verifier_cmd else family
+    meta["attempts"] = attempts
     if proc.returncode != 0:
-        raise RuntimeError(f"verifier exited {proc.returncode}: {proc.stderr.strip()[:400]}")
+        detail = f"verifier exited {proc.returncode}: {proc.stderr.strip()[:400]}"
+        if _is_verifier_outage(proc):
+            raise RuntimeError(f"verifier provider outage after {attempts} attempt(s); the claims were not judged, "
+                               f"re-run the same claims file unchanged. {detail}")
+        raise RuntimeError(detail)
     try:
         envelope = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.stdout.strip() else {}
         meta["session_id"] = str(envelope.get("conversation_id") or envelope.get("session_id") or "")

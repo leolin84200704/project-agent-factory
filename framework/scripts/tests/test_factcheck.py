@@ -33,6 +33,10 @@ with open(os.environ["FAKE_PROMPTS"], "a") as fh:
 scenario = json.load(open(os.environ["FAKE_SCENARIO"]))
 if scenario.get("crash"):
     sys.exit(7)
+calls = sum(1 for _ in open(os.environ["FAKE_PROMPTS"]))
+if calls <= scenario.get("outages", 0):
+    sys.stderr.write("error: agent executor error: Error 503, Message: This model is currently experiencing high demand.\n")
+    sys.exit(3)
 print(json.dumps({"structured_output": scenario[step]}))
 '''
 
@@ -56,7 +60,7 @@ class Base(unittest.TestCase):
         (self.dir / "found.txt").write_text("found-a-row\n")
         (self.dir / "phi.txt").write_text("PATIENT-JANE-DOE\n")
         self.env = {"FAKE_PROMPTS": str(self.prompts), "FAKE_SCENARIO": str(self.scenario),
-                    "PAF_CONSENSUS_KEY_FILE": str(self.dir / "no-key")}
+                    "PAF_CONSENSUS_KEY_FILE": str(self.dir / "no-key"), "PAF_FACTCHECK_VERIFIER_RETRY_WAITS": "0,0"}
         self.old_env = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
 
@@ -588,6 +592,29 @@ class DualModelTest(Base):
         code, r = self.check([c()], verify=True)
         self.assertEqual(code, 1)
         self.assertEqual(r["verification"]["status"], "error")
+
+    def test_provider_outage_is_retried_and_the_claims_are_then_judged(self):
+        self.set_scenario(audit={"claims": [_ok_audit()]}, outages=2)
+        code, r = self.check([c()], verify=True)
+        self.assertEqual(code, 0, r)
+        self.assertEqual(r["verification"]["status"], "pass")
+        self.assertEqual(len(self.prompts_seen()), 3)
+
+    def test_provider_outage_that_lasts_fails_closed_and_says_the_claims_were_not_judged(self):
+        self.set_scenario(audit={"claims": [_ok_audit()]}, outages=3)
+        code, r = self.check([c()], verify=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(r["verification"]["status"], "error")
+        self.assertIn("the claims were not judged", r["verification"]["error"])
+        self.assertTrue(any("re-run the same claims file unchanged" in p for p in r["problems"]), r["problems"])
+        self.assertEqual(len(self.prompts_seen()), 3)
+
+    def test_verifier_failure_that_is_not_an_outage_is_not_retried(self):
+        self.set_scenario(crash=True)
+        code, r = self.check([c()], verify=True)
+        self.assertEqual(code, 1)
+        self.assertNotIn("not judged", r["verification"]["error"])
+        self.assertEqual(len(self.prompts_seen()), 1)
 
     def test_missing_audit_answer_fails(self):
         self.set_scenario(blind={"claims": []}, audit={"claims": []})
