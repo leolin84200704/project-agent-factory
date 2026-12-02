@@ -94,6 +94,7 @@ STM 和 handoff 的 Verified facts 只放已驗證的內容，推論另列一欄
 ### `paf factcheck <claims.json> [--verify] [--tier low|standard|high]`
 claims 檔列出這段文字或這次寫入依賴的每一個事實。腳本自己跑每一條指令，產生收據到 `~/.cache/paf/factcheck/`（`PAF_FACTCHECK_DIR` 可覆寫）。
 有 consensus key 時收據會帶 HMAC 簽章（和 PR 共識同一把 key），寫的人沒辦法自己捏造一張雙模型驗證過的收據。
+驗證模型的供應商回 503、429 這類錯誤時，腳本會自己重試兩次，預設先等 20 秒再等 60 秒，用 `PAF_FACTCHECK_VERIFIER_RETRY_WAITS` 可以改。三次都失敗時，錯誤訊息會寫明這些事實沒有被判斷，原樣重跑同一個 claims 檔就好，不要改寫 claims。
 指令在 claims 檔所在的目錄執行。格式和判定規則寫在 `framework/scripts/factcheck.py` 的 docstring：
 
 ```json
