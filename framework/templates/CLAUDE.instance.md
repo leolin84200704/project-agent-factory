@@ -34,6 +34,18 @@ Retrieval 深度由 `{factory_path}/framework/RETRIEVAL.md` 統一規範 — 先
 
 每個 tier 有 `_index.md`（scored routing table），dream pipeline 自動維護（排程：{填入}；手動：`./scripts/run-dream.sh`）。
 
+### Fleet digest（對外發布，不集中）
+其他 agent 讀 `logs/digest.json`，不讀本 instance 的 memory 檔案。本 instance 擁有的事實一有變動就重新發布一次，寫入用 atomic replace。
+
+| 欄位 | 內容 |
+|------|------|
+| `schema_version` | 整數。改變欄位集合對讀者是 breaking change，要連同讀者一起改。 |
+| `generated_at` | 帶時區位移的 ISO 時間 |
+| `owner` | 本 instance 的目錄名，讓讀者知道該回去問誰 |
+| 領域欄位 | 少數幾個就好，例如 open deadlines、status、last activity |
+
+領域欄位只放指針與時間戳。不要把內文複製進 digest，因為沒有失效機制的副本會過期，然後同一個問題就有兩個答案。需要細節的讀者沿 `owner` 回來問，不留第二份。
+
 ### Session start（每次必做）
 0. **Sync with the world（最高指導原則）**：`git fetch` 本 instance repo 與工作 repos，確認 ahead/behind；落後先 pull / rebase（或回報 divergence）再開始
 1. 讀 L2 indexes：`storage/short_term_memory/_index.md`、`long-term-memory/_index.md`、`journal/_index.md`（只讀 index，不預載 L3）
