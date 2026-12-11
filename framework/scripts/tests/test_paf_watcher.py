@@ -187,6 +187,47 @@ def check_pr_description_in_prompts() -> int:
         failures += 1
     else:
         print("PASS 20 a new verification artifact replaces the previous one in the PR body")
+
+    appended = "## Live verification\nAPPENDED-AFTER-MARKER"
+    marker_pr = {**pr, "body": "\n\n---\n\n".join([author_text, artifact, marker]) + "\n\n" + appended}
+    marker_desc = paf_watcher.pr_description_for_prompt(marker_pr)
+    if ("APPENDED-AFTER-MARKER" not in marker_desc or "paf-consensus" in marker_desc
+            or "Verification Artifact" in marker_desc or "clipped at" in marker_desc or tail not in marker_desc):
+        print(f"FAIL 21 text after the consensus marker is kept: {marker_desc[-120:]!r}")
+        failures += 1
+    else:
+        print("PASS 21 text appended after the consensus marker stays in the prompt description")
+
+    crlf_body = "\n\n---\n\n".join([author_text, artifact, marker]).replace("\n", "\r\n")
+    crlf_desc = paf_watcher.pr_description_for_prompt({**pr, "body": crlf_body})
+    crlf_replaced = paf_watcher._replace_verify_section_in_pr_body(crlf_body, new_md)
+    if ("\r" in crlf_desc or "Verification Artifact" in crlf_desc or "paf-consensus" in crlf_desc
+            or tail not in crlf_desc or crlf_replaced.count("Verification Artifact") != 1
+            or "NEW" not in crlf_replaced or tail not in crlf_replaced or marker not in crlf_replaced):
+        print(f"FAIL 22 CRLF body: artifacts_in_prompt={'Verification Artifact' in crlf_desc} "
+              f"artifacts_after_replace={crlf_replaced.count('Verification Artifact')}")
+        failures += 1
+    else:
+        print("PASS 22 a CRLF PR body is read and its verification artifact replaced like an LF body")
+
+    dup_body = "\n\n---\n\n".join([author_text, artifact, artifact, marker])
+    dup_replaced = paf_watcher._replace_verify_section_in_pr_body(dup_body, new_md)
+    glued_body = "\n\n---\n\n".join([artifact + "\nGLUED-AUTHOR-LINE", marker])
+    glued_desc = paf_watcher.pr_description_for_prompt({**pr, "body": glued_body})
+    if (dup_replaced.count("Verification Artifact") != 1 or tail not in dup_replaced or marker not in dup_replaced
+            or glued_desc != "GLUED-AUTHOR-LINE"):
+        print(f"FAIL 23 duplicate artifacts collapsed: artifacts={dup_replaced.count('Verification Artifact')} "
+              f"glued={glued_desc!r}")
+        failures += 1
+    else:
+        print("PASS 23 duplicate artifacts collapse to one and author text after an artifact table is kept")
+
+    exact = {"body": "e" * paf_watcher.PR_DESCRIPTION_LIMIT}
+    if paf_watcher.pr_description_for_prompt(exact) != exact["body"] or paf_watcher.pr_description_for_prompt({}) != "":
+        print("FAIL 24 description exactly at the limit, or without a body key, is returned unclipped/empty")
+        failures += 1
+    else:
+        print("PASS 24 a description exactly at the limit is not clipped and a missing body is empty")
     return failures
 
 
