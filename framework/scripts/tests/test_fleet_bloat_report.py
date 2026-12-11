@@ -165,6 +165,52 @@ def main() -> int:
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
+    # A linked worktree carries `.git` as a file, so surveying it would double-report one
+    # repository and, worse, read an excluded repository under a different directory name.
+    root = Path(tempfile.mkdtemp(prefix="fleet-"))
+    try:
+        excluded = make_repo(root, "mind-state", load=90_000)
+        env = clean_env()
+        subprocess.run(
+            ["git", "worktree", "add", "-q", "--detach", str(root / "innocuous-name")],
+            cwd=excluded,
+            env=env,
+            check=True,
+        )
+        ordinary = make_repo(root, "ordinary", load=10)
+        subprocess.run(
+            ["git", "worktree", "add", "-q", "--detach", str(root / "ordinary-copy")],
+            cwd=ordinary,
+            env=env,
+            check=True,
+        )
+        _, as_json = run(root, "--json")
+        names = {r["repo"] for r in json.loads(as_json)}
+        check(
+            "a linked worktree of an excluded repo is not surveyed under another name",
+            "innocuous-name" not in names,
+            f"surveyed {sorted(names)}",
+        )
+        check(
+            "a linked worktree is not surveyed as a second repository",
+            "ordinary-copy" not in names and "ordinary" in names,
+            f"surveyed {sorted(names)}",
+        )
+        subprocess.run(
+            ["git", "worktree", "remove", "--force", str(root / "innocuous-name")],
+            cwd=excluded,
+            env=env,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "worktree", "remove", "--force", str(root / "ordinary-copy")],
+            cwd=ordinary,
+            env=env,
+            check=True,
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
     # --- ceiling flags ------------------------------------------------------------
     root = Path(tempfile.mkdtemp(prefix="fleet-"))
     try:
@@ -390,6 +436,28 @@ def main() -> int:
         check(
             "the message names the flagged repo",
             bool(fake.requests) and "loud" in fake.requests[0][1],
+        )
+    finally:
+        fake.stop()
+        shutil.rmtree(root, ignore_errors=True)
+
+    # The production path passes no --env-file, so the default must be derived from --root.
+    # A hardcoded ~/personal_project default would silently find nothing on a ~/src layout.
+    root = Path(tempfile.mkdtemp(prefix="fleet-"))
+    fake = FakeTelegram()
+    try:
+        make_repo(root, "loud", load=30_000)
+        creds = root / "general-personal-agent"
+        creds.mkdir()
+        (creds / ".env").write_text(
+            "TELEGRAM_BOT_TOKEN=derived\nTELEGRAM_USER_ID=7\n", encoding="utf-8"
+        )
+        code, out = run(root, "--notify", "--api-base", fake.base)
+        check(
+            "the default env-file is derived from --root",
+            code == 0 and "notify: pushed" in out and fake.requests
+            and fake.requests[0][0] == "/botderived/sendMessage",
+            f"exit {code}; captured {fake.requests[:1]}; {out.strip()[-120:]}",
         )
     finally:
         fake.stop()

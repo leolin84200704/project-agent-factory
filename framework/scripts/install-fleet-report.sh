@@ -68,11 +68,13 @@ DRY="${DRY:-0}"
 # make every scheduled run fail with "not a directory".
 FLEET_ROOT="$(dirname "$FACTORY_ROOT")"
 
+# A dry run prints what would be written and must leave the host untouched, so no
+# directory is created and the real plist path is never opened.
 if [ "$DRY" = "1" ]; then
     PLIST=$(mktemp)
+else
+    mkdir -p "$LOG_DIR" "$HOME/Library/LaunchAgents"
 fi
-
-mkdir -p "$LOG_DIR" "$HOME/Library/LaunchAgents"
 
 cat > "$PLIST" <<PLISTEOF
 <?xml version="1.0" encoding="UTF-8"?>

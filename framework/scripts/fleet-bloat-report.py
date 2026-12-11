@@ -171,12 +171,27 @@ def survey(repo: Path) -> dict:
     }
 
 
+def is_repository_root(child: Path) -> bool:
+    """True only for a real repository root, never a linked worktree or submodule.
+
+    A linked worktree carries `.git` as a *file* pointing into its parent repository, so
+    treating one as a repository would survey the same repo twice under a different
+    directory name. That also defeats the hard boundary: a linked worktree of an excluded
+    repository lives under whatever name it was created with.
+    """
+    dot_git = child / ".git"
+    if not dot_git.is_dir():
+        return False
+    toplevel = git(child, "rev-parse", "--show-toplevel").strip()
+    return bool(toplevel) and Path(toplevel).resolve() == child.resolve()
+
+
 def collect(root: Path) -> list[dict]:
     rows = []
     for child in sorted(root.iterdir()):
         if not child.is_dir() or child.name.lower() in HARD_EXCLUDE:
             continue
-        if not (child / ".git").exists():
+        if not is_repository_root(child):
             continue
         rows.append(survey(child))
     return rows

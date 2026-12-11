@@ -31,11 +31,32 @@ if grep -q "<string>$FLEET_ROOT</string>" <<<"$PLIST_OUT"; then
 else
     bad "--root is derived from the checkout, not hardcoded" "expected $FLEET_ROOT"
 fi
-if ! grep -q 'personal_project</string>' <<<"$PLIST_OUT" || [ "$FLEET_ROOT" = "$HOME/personal_project" ]; then
-    ok "no stray hardcoded layout path"
+# Run the installer from a checkout under a different parent. On the real machine the
+# layout happens to be ~/personal_project, so asserting the absence of that string here
+# proves nothing; copying it elsewhere is what actually tests layout independence.
+ALT_PARENT=$(mktemp -d)
+ALT_FACTORY="$ALT_PARENT/project-agent-factory"
+mkdir -p "$ALT_FACTORY/framework/scripts"
+cp "$INSTALLER" "$ALT_FACTORY/framework/scripts/"
+cp "$SCRIPT_DIR/fleet-bloat-report.py" "$ALT_FACTORY/framework/scripts/"
+ALT_OUT=$(bash "$ALT_FACTORY/framework/scripts/install-fleet-report.sh" --dry 2>&1)
+if grep -qF -- "<string>$ALT_PARENT</string>" <<<"$ALT_OUT"; then
+    ok "--root follows the checkout to a different layout"
 else
-    bad "no stray hardcoded layout path" "found personal_project on a different layout"
+    bad "--root follows the checkout to a different layout" "expected $ALT_PARENT in the plist"
 fi
+if ! grep -qF -- "personal_project" <<<"$ALT_OUT"; then
+    ok "no hardcoded layout path leaks into the alternate checkout"
+else
+    bad "no hardcoded layout path leaks into the alternate checkout" "found personal_project"
+fi
+# A dry run must not create anything on the host.
+if [ ! -d "$ALT_FACTORY/logs" ]; then
+    ok "--dry creates no directories"
+else
+    bad "--dry creates no directories" "logs/ was created"
+fi
+rm -rf "$ALT_PARENT"
 for needle in "--notify" "--out" "$FACTORY_ROOT/framework/scripts/fleet-bloat-report.py"; do
     if grep -qF -- "$needle" <<<"$PLIST_OUT"; then
         ok "the plist references $needle"
@@ -50,12 +71,26 @@ else
 fi
 
 # --- the plist actually parses ------------------------------------------------------
+# plistlib rather than plutil: CI runs on ubuntu-latest, where plutil does not exist and
+# a `|| true` style skip would quietly stop checking the thing this test is for.
 TMP_PLIST=$(mktemp)
 printf '%s\n' "$PLIST_OUT" > "$TMP_PLIST"
-if plutil -lint "$TMP_PLIST" >/dev/null 2>&1; then
-    ok "the generated plist is valid"
+if python3 -c "import plistlib,sys; plistlib.load(open(sys.argv[1],'rb'))" "$TMP_PLIST" 2>/dev/null; then
+    ok "the generated plist parses"
 else
-    bad "the generated plist is valid" "$(plutil -lint "$TMP_PLIST" 2>&1 | head -1)"
+    bad "the generated plist parses" "plistlib rejected it"
+fi
+# The label and schedule must survive parsing, not just appear as text.
+PARSED=$(python3 - "$TMP_PLIST" <<'PY'
+import plistlib, sys
+d = plistlib.load(open(sys.argv[1], "rb"))
+print(d.get("Label", ""), d.get("StartCalendarInterval", {}).get("Weekday", ""))
+PY
+)
+if [ "$PARSED" = "com.project-agent-factory.fleet-report 0" ]; then
+    ok "the parsed plist carries the right label and weekday"
+else
+    bad "the parsed plist carries the right label and weekday" "got '$PARSED'"
 fi
 rm -f "$TMP_PLIST"
 
