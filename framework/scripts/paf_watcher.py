@@ -837,6 +837,52 @@ def _normalize_structured_author_turn(raw: Any, session_id: str) -> dict[str, An
     }
 
 
+PR_DESCRIPTION_LIMIT = 16000
+
+_VERIFY_ARTIFACT_HEAD = re.compile(r"\s*(?:---\s*)?#{2,3} Verification Artifact")
+
+
+def _without_verify_artifact(chunk: str) -> str:
+    """A chunk that starts with a `paf verify` artifact, minus the artifact itself (heading, status
+    bullets and the stage table). Text after the table is kept, in case the author wrote it without a
+    `---` separator."""
+    lines = chunk.split("\n")
+    i = 0
+    while i < len(lines) and not re.match(r"\s*#{2,3} Verification Artifact", lines[i]):
+        i += 1
+    i += 1
+    while i < len(lines) and (not lines[i].strip() or lines[i].startswith("- **") or lines[i].startswith("|")):
+        i += 1
+    return "\n".join(lines[i:])
+
+
+def pr_description_for_prompt(pr_data: dict[str, Any], limit: int = PR_DESCRIPTION_LIMIT) -> str:
+    """The author's PR description for a model prompt.
+
+    What paf appends to the body is left out: each `paf verify` artifact (a table with every command, a few
+    thousand characters) and the consensus marker. They pushed the author's own text past the clip, so a
+    reviewer was handed a description that ended before the live-verification section and kept reporting
+    that section as missing. A description that is still longer than `limit` is clipped with a line that
+    says so, because a silent clip reads as "the author did not write it"."""
+    # GitHub returns CRLF once the description has been edited in the web UI
+    body = str(pr_data.get("body") or "").replace("\r\n", "\n")
+    # Only the invisible marker comment is removed: text appended after it is still the author's text
+    body = re.sub(r"<!--\s*paf-consensus:.*?-->", "", body, flags=re.DOTALL)
+    chunks = []
+    for chunk in body.split("\n\n---\n\n"):
+        if _VERIFY_ARTIFACT_HEAD.match(chunk):
+            chunk = _without_verify_artifact(chunk)
+        if chunk.strip():
+            chunks.append(chunk.strip())
+    text = "\n\n---\n\n".join(chunks).strip()
+    text = re.sub(r"(?:\n\s*---\s*)+$", "", text).strip()
+    if len(text) <= limit:
+        return text
+    return (text[:limit]
+            + f"\n[... PR description clipped at {limit} of {len(text)} characters; the remaining "
+              f"{len(text) - limit} are not shown, so do not conclude that something is absent from it ...]")
+
+
 def build_followup_review_prompt(
     *,
     repo_slug: str,
@@ -871,6 +917,9 @@ def build_followup_review_prompt(
         "- Set verdict='request_changes' with blocking_count>=1 ONLY if concrete blocking defects remain or were introduced.\n"
         "- Set needs_human_decision=true ONLY if a genuine product/UX trade-off requires human input.\n\n"
         f"Author Reply (Round {round_num}):\n{author_reply[:6000]}\n\n"
+        "PR Description as it stands now (the orchestrator can edit it between rounds, for example to add "
+        "verification output that neither model session can produce; read it again before repeating that "
+        f"something is missing from it):\n{pr_description_for_prompt(pr_data)}\n\n"
         f"Overall Diff Stat vs {base_branch}:\n{diff_stat}\n\n"
         f"Incremental Delta ({prev_sha[:12]}..{head_sha[:12]}):\n{clipped_delta}\n"
     )
@@ -890,7 +939,7 @@ def build_author_fix_prompt(
     head_sha = str(pr_data.get("headRefOid") or "")
     base_branch = str(pr_data.get("baseRefName") or "main")
     head_branch = str(pr_data.get("headRefName") or "")
-    body = str(pr_data.get("body") or "")[:3000]
+    body = pr_description_for_prompt(pr_data)
     if verify_failure:
         return (
             f"Local `paf verify --mode pre-push` failed on your changes for {repo_slug} PR #{pr_num}.\n"
@@ -938,7 +987,7 @@ def build_review_prompt(
     base_branch = str(pr_data.get("baseRefName") or "main")
     head_branch = str(pr_data.get("headRefName") or "")
     pr_num = pr_data.get("number")
-    body = str(pr_data.get("body") or "")[:4000]
+    body = pr_description_for_prompt(pr_data)
     prior_comments = []
     for c in (pr_data.get("comments") or [])[-8:]:
         c_body = str((c or {}).get("body") or "").strip()
@@ -2468,13 +2517,21 @@ def is_pr_actively_driven(
 
 def _replace_verify_section_in_pr_body(old_body: str, verify_md: str) -> str:
     clean_md = verify_md.strip()
+    # GitHub returns CRLF once the description has been edited in the web UI
+    old_body = old_body.replace("\r\n", "\n")
     chunks = old_body.split("\n\n---\n\n") if old_body else []
     replaced = False
     out_chunks: list[str] = []
     for ch in chunks:
-        if ch.lstrip().startswith("## Verification Artifact"):
-            out_chunks.append(clean_md)
-            replaced = True
+        # the artifact's heading is "### Verification Artifact"; "## " never matched it, so each round
+        # appended one more artifact instead of replacing the last
+        if _VERIFY_ARTIFACT_HEAD.match(ch):
+            rest = _without_verify_artifact(ch).strip()
+            if not replaced:
+                out_chunks.append(clean_md)
+                replaced = True
+            if rest:
+                out_chunks.append(rest)
         else:
             out_chunks.append(ch)
     if replaced:

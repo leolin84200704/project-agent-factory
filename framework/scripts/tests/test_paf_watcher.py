@@ -142,6 +142,95 @@ def _agy_settings_only_deny_key(argv: list, key_file: pathlib.Path) -> bool:
     )
 
 
+def check_pr_description_in_prompts() -> int:
+    """The model prompts carry the author's whole PR description, without paf's own appended sections."""
+    sys.path.insert(0, str(REPO_ROOT / "framework" / "scripts"))
+    import paf_watcher  # type: ignore
+
+    failures = 0
+    artifact = "### Verification Artifact (`paf verify`)\n\n| Stage | Command |\n|---|---|\n" + "| `unit_test` | `x` |\n" * 200
+    tail = "## Live verification\nTAIL-SECTION-AT-5000"
+    author_text = "## Problem\n" + "p" * 5000 + "\n\n" + tail
+    marker = '<!-- paf-consensus: {"v":1,"role":"author"} -->'
+    body = "\n\n---\n\n".join([author_text, artifact, artifact, marker])
+    pr = {"number": 7, "headRefOid": "a" * 40, "baseRefName": "main", "headRefName": "b", "body": body, "comments": []}
+
+    desc = paf_watcher.pr_description_for_prompt(pr)
+    first = paf_watcher.build_review_prompt(repo_slug="o/r", pr_data=pr, diff_stat="s", diff_patch="d", round_num=1)
+    follow = paf_watcher.build_followup_review_prompt(repo_slug="o/r", pr_data=pr, prev_sha="1" * 40, head_sha="2" * 40,
+                                                      diff_stat="s", delta_patch="", author_reply="r", round_num=2)
+    author = paf_watcher.build_author_fix_prompt(repo_slug="o/r", pr_data=pr, diff_stat="s", reviewer_prose="x",
+                                                 round_num=1, is_resume=False)
+    if (desc != author_text or "Verification Artifact" in desc or "paf-consensus" in desc
+            or any("TAIL-SECTION-AT-5000" not in p for p in (first, follow, author))
+            or any("Verification Artifact (`paf verify`)" in p for p in (first, follow, author))):
+        print(f"FAIL 18 PR description in prompts: desc_ok={desc == author_text} "
+              f"tail={[('TAIL-SECTION-AT-5000' in p) for p in (first, follow, author)]}")
+        failures += 1
+    else:
+        print("PASS 18 review, follow-up and author prompts carry the whole PR description without paf's own sections")
+
+    long_pr = {**pr, "body": "q" * (paf_watcher.PR_DESCRIPTION_LIMIT + 123)}
+    clipped = paf_watcher.pr_description_for_prompt(long_pr)
+    if ("clipped at" not in clipped or "123 are not shown" not in clipped
+            or paf_watcher.pr_description_for_prompt({"body": None}) != ""
+            or paf_watcher.pr_description_for_prompt({"body": "plain"}) != "plain"):
+        print(f"FAIL 19 clipped PR description says so: {clipped[-160:]!r}")
+        failures += 1
+    else:
+        print("PASS 19 a PR description over the limit is clipped with a line that says how much is missing")
+
+    new_md = "### Verification Artifact (`paf verify`)\n\nNEW"
+    replaced = paf_watcher._replace_verify_section_in_pr_body("\n\n---\n\n".join([author_text, artifact, marker]), new_md)
+    if replaced.count("Verification Artifact") != 1 or "NEW" not in replaced or marker not in replaced or tail not in replaced:
+        print(f"FAIL 20 verify section replaced: artifacts={replaced.count('Verification Artifact')}")
+        failures += 1
+    else:
+        print("PASS 20 a new verification artifact replaces the previous one in the PR body")
+
+    appended = "## Live verification\nAPPENDED-AFTER-MARKER"
+    marker_pr = {**pr, "body": "\n\n---\n\n".join([author_text, artifact, marker]) + "\n\n" + appended}
+    marker_desc = paf_watcher.pr_description_for_prompt(marker_pr)
+    if ("APPENDED-AFTER-MARKER" not in marker_desc or "paf-consensus" in marker_desc
+            or "Verification Artifact" in marker_desc or "clipped at" in marker_desc or tail not in marker_desc):
+        print(f"FAIL 21 text after the consensus marker is kept: {marker_desc[-120:]!r}")
+        failures += 1
+    else:
+        print("PASS 21 text appended after the consensus marker stays in the prompt description")
+
+    crlf_body = "\n\n---\n\n".join([author_text, artifact, marker]).replace("\n", "\r\n")
+    crlf_desc = paf_watcher.pr_description_for_prompt({**pr, "body": crlf_body})
+    crlf_replaced = paf_watcher._replace_verify_section_in_pr_body(crlf_body, new_md)
+    if ("\r" in crlf_desc or "Verification Artifact" in crlf_desc or "paf-consensus" in crlf_desc
+            or tail not in crlf_desc or crlf_replaced.count("Verification Artifact") != 1
+            or "NEW" not in crlf_replaced or tail not in crlf_replaced or marker not in crlf_replaced):
+        print(f"FAIL 22 CRLF body: artifacts_in_prompt={'Verification Artifact' in crlf_desc} "
+              f"artifacts_after_replace={crlf_replaced.count('Verification Artifact')}")
+        failures += 1
+    else:
+        print("PASS 22 a CRLF PR body is read and its verification artifact replaced like an LF body")
+
+    dup_body = "\n\n---\n\n".join([author_text, artifact, artifact, marker])
+    dup_replaced = paf_watcher._replace_verify_section_in_pr_body(dup_body, new_md)
+    glued_body = "\n\n---\n\n".join([artifact + "\nGLUED-AUTHOR-LINE", marker])
+    glued_desc = paf_watcher.pr_description_for_prompt({**pr, "body": glued_body})
+    if (dup_replaced.count("Verification Artifact") != 1 or tail not in dup_replaced or marker not in dup_replaced
+            or glued_desc != "GLUED-AUTHOR-LINE"):
+        print(f"FAIL 23 duplicate artifacts collapsed: artifacts={dup_replaced.count('Verification Artifact')} "
+              f"glued={glued_desc!r}")
+        failures += 1
+    else:
+        print("PASS 23 duplicate artifacts collapse to one and author text after an artifact table is kept")
+
+    exact = {"body": "e" * paf_watcher.PR_DESCRIPTION_LIMIT}
+    if paf_watcher.pr_description_for_prompt(exact) != exact["body"] or paf_watcher.pr_description_for_prompt({}) != "":
+        print("FAIL 24 description exactly at the limit, or without a body key, is returned unclipped/empty")
+        failures += 1
+    else:
+        print("PASS 24 a description exactly at the limit is not clipped and a missing body is empty")
+    return failures
+
+
 def check_review_timeout_defaults() -> int:
     """Review timeout defaults are 1320 s everywhere and the claim TTL outlives them."""
     import inspect
@@ -1973,6 +2062,7 @@ print(json.dumps({{"status": "DONE", "conversation_id": "", "structured_output":
 
     failures += check_key_shield_modes()
     failures += check_review_timeout_defaults()
+    failures += check_pr_description_in_prompts()
 
     return 1 if failures else 0
 
