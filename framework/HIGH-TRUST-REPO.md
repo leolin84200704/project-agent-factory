@@ -40,6 +40,7 @@
 
 - **驗證契約固定鍵名與遠端 CI 對齊**。倉庫根目錄配置 `.agent-verify.json` 並啟用 `dune_lint`，搭配 `.github/workflows/ci.yml` 在遠端直接執行與 `.agent-verify.json` `commands` 完全對齊的架構檢查、型別檢查、單元測試與啟動測試指令；僅倉庫本身內含 `bin/paf` 時才在遠端呼叫 `python3 bin/paf verify --repo . --mode ci`。`paf verify` 讀取 `commands` 底下的固定鍵名 `lint`、`typecheck`、`unit_test`、`boot_smoke`、`replay`、`post_merge_check`、`deploy` 與 `post_deploy_check`，自創未知鍵名會被略過，因此自訂架構檢查腳本 `scripts/check-architecture.*` 必須放進 `commands.lint`。`dune_lint` 負責攔截未處理的浮動 Promise、環境變數寫死預設網址、缺少注入裝飾器的選填建構子參數、程式碼混入中日韓字元與寫死憑證。
 - **精確的字元豁免範圍**。若極少數檔案因網域規則必須包含中日韓字元，`dune_lint.cjk_allow_globs` 只能精確列舉該檔案路徑，禁止對整個目錄使用萬用字元豁免。
+- **啟動載入量上限（記憶型倉庫必備）**。凡 session 啟動會預載固定檔案集的倉庫（agent 記憶倉、規則倉），必須在 `.agent-verify.json` 宣告 `bootstrap`（`files` 與 `ceiling_bytes`）並把 `framework/checks/bootstrap_budget.py --repo .` 放進 `commands.lint`。這是唯一會靜默回歸的尺寸：每個 session 都付它一次，而倉庫裡沒有別的東西按 session 計費。最常見的成因是把全域 L0 檔（`CORE.md`）已經擁有的規則在倉庫內再寫一遍，那些字每次被付兩次錢，而讀的人分不出來。超標時的正確處置是把敘事與歷史移出載入集、或刪掉重複規則，**調高上限是最後手段**。實測基準：`general-personal-agent` 2026-12-10 由 120,589 B 降至 52,977 B。
 - **對稱掃描與禁令清單**。自訂架構檢查必須同時掃描 `src/` 與 `test/` 目錄，禁止跨服務直接匯入、禁止殘留已退役的第三方套件、禁止測試指令帶 `--passWithNoTests` 這類無測試時照常通過的旗標，並禁止在程式碼中使用未釘住版本的浮動模型別名如 `*-latest`。
 
 ### 5. 閉環執行與完整生命週期啟動測試
@@ -137,6 +138,7 @@
 - [ ] 架構檢查具備檔案數、路由數與資料表數最低下限，並已實際注入反例確認會失敗攔截
 - [ ] 架構檢查同時涵蓋 `src/` 與 `test/`，攔截退役套件、`--passWithNoTests` 與 `*-latest` 浮動模型別名
 - [ ] `.agent-verify.json` 使用合法 `commands` 鍵名且與 `.github/workflows/ci.yml` 同步生效，`dune_lint` 開啟且 `cjk_allow_globs` 僅精確到單一必要檔案
+- [ ] 預載固定檔案集的倉庫已宣告 `bootstrap.files` 與 `bootstrap.ceiling_bytes`，且 `bootstrap_budget.py` 在 `commands.lint` 內生效
 - [ ] 單元測試涵蓋所有目標結構的過期條件、字元跳脫、零與負數邊界及重試錯誤分流
 - [ ] 每個可部署服務具備執行完整初始化生命週期如 `init()` 且隔離環境變數的啟動冒煙測試
 - [ ] 提交後依序通過 `paf verify`、唯讀盲審 `paf record-review`、雙異質模型 SHA 鎖定共識與 `paf merge-consensus`，部署後完成映像檔 SHA 核對與真實通道雙向驗收
