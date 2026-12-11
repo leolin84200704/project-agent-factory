@@ -142,6 +142,54 @@ def _agy_settings_only_deny_key(argv: list, key_file: pathlib.Path) -> bool:
     )
 
 
+def check_pr_description_in_prompts() -> int:
+    """The model prompts carry the author's whole PR description, without paf's own appended sections."""
+    sys.path.insert(0, str(REPO_ROOT / "framework" / "scripts"))
+    import paf_watcher  # type: ignore
+
+    failures = 0
+    artifact = "### Verification Artifact (`paf verify`)\n\n| Stage | Command |\n|---|---|\n" + "| `unit_test` | `x` |\n" * 200
+    tail = "## Live verification\nTAIL-SECTION-AT-5000"
+    author_text = "## Problem\n" + "p" * 5000 + "\n\n" + tail
+    marker = '<!-- paf-consensus: {"v":1,"role":"author"} -->'
+    body = "\n\n---\n\n".join([author_text, artifact, artifact, marker])
+    pr = {"number": 7, "headRefOid": "a" * 40, "baseRefName": "main", "headRefName": "b", "body": body, "comments": []}
+
+    desc = paf_watcher.pr_description_for_prompt(pr)
+    first = paf_watcher.build_review_prompt(repo_slug="o/r", pr_data=pr, diff_stat="s", diff_patch="d", round_num=1)
+    follow = paf_watcher.build_followup_review_prompt(repo_slug="o/r", pr_data=pr, prev_sha="1" * 40, head_sha="2" * 40,
+                                                      diff_stat="s", delta_patch="", author_reply="r", round_num=2)
+    author = paf_watcher.build_author_fix_prompt(repo_slug="o/r", pr_data=pr, diff_stat="s", reviewer_prose="x",
+                                                 round_num=1, is_resume=False)
+    if (desc != author_text or "Verification Artifact" in desc or "paf-consensus" in desc
+            or any("TAIL-SECTION-AT-5000" not in p for p in (first, follow, author))
+            or any("Verification Artifact (`paf verify`)" in p for p in (first, follow, author))):
+        print(f"FAIL 18 PR description in prompts: desc_ok={desc == author_text} "
+              f"tail={[('TAIL-SECTION-AT-5000' in p) for p in (first, follow, author)]}")
+        failures += 1
+    else:
+        print("PASS 18 review, follow-up and author prompts carry the whole PR description without paf's own sections")
+
+    long_pr = {**pr, "body": "q" * (paf_watcher.PR_DESCRIPTION_LIMIT + 123)}
+    clipped = paf_watcher.pr_description_for_prompt(long_pr)
+    if ("clipped at" not in clipped or "123 are not shown" not in clipped
+            or paf_watcher.pr_description_for_prompt({"body": None}) != ""
+            or paf_watcher.pr_description_for_prompt({"body": "plain"}) != "plain"):
+        print(f"FAIL 19 clipped PR description says so: {clipped[-160:]!r}")
+        failures += 1
+    else:
+        print("PASS 19 a PR description over the limit is clipped with a line that says how much is missing")
+
+    new_md = "### Verification Artifact (`paf verify`)\n\nNEW"
+    replaced = paf_watcher._replace_verify_section_in_pr_body("\n\n---\n\n".join([author_text, artifact, marker]), new_md)
+    if replaced.count("Verification Artifact") != 1 or "NEW" not in replaced or marker not in replaced or tail not in replaced:
+        print(f"FAIL 20 verify section replaced: artifacts={replaced.count('Verification Artifact')}")
+        failures += 1
+    else:
+        print("PASS 20 a new verification artifact replaces the previous one in the PR body")
+    return failures
+
+
 def check_review_timeout_defaults() -> int:
     """Review timeout defaults are 1320 s everywhere and the claim TTL outlives them."""
     import inspect
@@ -1973,6 +2021,7 @@ print(json.dumps({{"status": "DONE", "conversation_id": "", "structured_output":
 
     failures += check_key_shield_modes()
     failures += check_review_timeout_defaults()
+    failures += check_pr_description_in_prompts()
 
     return 1 if failures else 0
 

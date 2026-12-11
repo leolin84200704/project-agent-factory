@@ -837,6 +837,32 @@ def _normalize_structured_author_turn(raw: Any, session_id: str) -> dict[str, An
     }
 
 
+PR_DESCRIPTION_LIMIT = 16000
+
+
+def pr_description_for_prompt(pr_data: dict[str, Any], limit: int = PR_DESCRIPTION_LIMIT) -> str:
+    """The author's PR description for a model prompt.
+
+    What paf appends to the body is left out: each `paf verify` artifact (a table with every command, a few
+    thousand characters) and the consensus marker. They pushed the author's own text past the clip, so a
+    reviewer was handed a description that ended before the live-verification section and kept reporting
+    that section as missing. A description that is still longer than `limit` is clipped with a line that
+    says so, because a silent clip reads as "the author did not write it"."""
+    body = str(pr_data.get("body") or "")
+    marker = body.find("<!-- paf-consensus:")
+    if marker >= 0:
+        body = body[:marker]
+    chunks = [c for c in body.split("\n\n---\n\n")
+              if not re.match(r"\s*(?:---\s*)?#{2,3} Verification Artifact", c)]
+    text = "\n\n---\n\n".join(chunks).strip()
+    text = re.sub(r"(?:\n\s*---\s*)+$", "", text).strip()
+    if len(text) <= limit:
+        return text
+    return (text[:limit]
+            + f"\n[... PR description clipped at {limit} of {len(text)} characters; the remaining "
+              f"{len(text) - limit} are not shown, so do not conclude that something is absent from it ...]")
+
+
 def build_followup_review_prompt(
     *,
     repo_slug: str,
@@ -871,6 +897,9 @@ def build_followup_review_prompt(
         "- Set verdict='request_changes' with blocking_count>=1 ONLY if concrete blocking defects remain or were introduced.\n"
         "- Set needs_human_decision=true ONLY if a genuine product/UX trade-off requires human input.\n\n"
         f"Author Reply (Round {round_num}):\n{author_reply[:6000]}\n\n"
+        "PR Description as it stands now (the orchestrator can edit it between rounds, for example to add "
+        "verification output that neither model session can produce; read it again before repeating that "
+        f"something is missing from it):\n{pr_description_for_prompt(pr_data)}\n\n"
         f"Overall Diff Stat vs {base_branch}:\n{diff_stat}\n\n"
         f"Incremental Delta ({prev_sha[:12]}..{head_sha[:12]}):\n{clipped_delta}\n"
     )
@@ -890,7 +919,7 @@ def build_author_fix_prompt(
     head_sha = str(pr_data.get("headRefOid") or "")
     base_branch = str(pr_data.get("baseRefName") or "main")
     head_branch = str(pr_data.get("headRefName") or "")
-    body = str(pr_data.get("body") or "")[:3000]
+    body = pr_description_for_prompt(pr_data)
     if verify_failure:
         return (
             f"Local `paf verify --mode pre-push` failed on your changes for {repo_slug} PR #{pr_num}.\n"
@@ -938,7 +967,7 @@ def build_review_prompt(
     base_branch = str(pr_data.get("baseRefName") or "main")
     head_branch = str(pr_data.get("headRefName") or "")
     pr_num = pr_data.get("number")
-    body = str(pr_data.get("body") or "")[:4000]
+    body = pr_description_for_prompt(pr_data)
     prior_comments = []
     for c in (pr_data.get("comments") or [])[-8:]:
         c_body = str((c or {}).get("body") or "").strip()
@@ -2472,7 +2501,9 @@ def _replace_verify_section_in_pr_body(old_body: str, verify_md: str) -> str:
     replaced = False
     out_chunks: list[str] = []
     for ch in chunks:
-        if ch.lstrip().startswith("## Verification Artifact"):
+        # the artifact's heading is "### Verification Artifact"; "## " never matched it, so each round
+        # appended one more artifact instead of replacing the last
+        if re.match(r"\s*#{2,3} Verification Artifact", ch):
             out_chunks.append(clean_md)
             replaced = True
         else:
