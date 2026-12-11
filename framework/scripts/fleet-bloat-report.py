@@ -34,7 +34,16 @@ from datetime import date
 from pathlib import Path
 
 # Never surveyed, never read, never opened. See the hard boundary in ~/.claude/CLAUDE.md.
+# Compared case-insensitively: APFS is case-insensitive by default, so a directory named
+# `Mind-State` is the same directory and must be excluded too.
 HARD_EXCLUDE = {"mind-state"}
+
+TELEGRAM_API_BASE = "https://api.telegram.org"
+
+# Worktrees `paf` creates for the two consensus sessions of an open PR. They are managed
+# transient state torn down when the PR merges, so counting them would flag every repo
+# that merely has a review in flight.
+MANAGED_WORKTREE_MARKERS = ("/.local/state/paf/sessions/",)
 
 # A repo that declares no ceiling is only worth reporting once its always-loaded set is
 # big enough to matter. Below this it is noise.
@@ -89,11 +98,16 @@ def survey(repo: Path) -> dict:
             contract = {}
 
     config = contract.get("bootstrap") if isinstance(contract.get("bootstrap"), dict) else None
-    declared = config is not None
+    ceiling = (config or {}).get("ceiling_bytes")
+    # A `bootstrap` object with no usable ceiling is not a declaration. Counting it as one
+    # would skip both the over-ceiling flag and the undeclared-load flag, so a half-written
+    # contract would be quieter than no contract at all.
+    declared = config is not None and isinstance(ceiling, int) and not isinstance(ceiling, bool) and ceiling > 0
+    if not declared:
+        ceiling = None
     files = (config or {}).get("files") or [
         rel for rel in HEURISTIC_BOOTSTRAP if (repo / rel).is_file()
     ]
-    ceiling = (config or {}).get("ceiling_bytes")
 
     total = 0
     for rel in files:
@@ -105,12 +119,31 @@ def survey(repo: Path) -> dict:
     gated = any("bootstrap_budget" in str(cmd) for cmd in lint)
 
     branch = default_branch(repo, contract)
+    # for-each-ref returns bare ref names. Parsing `git branch --merged` instead would
+    # miscount two standard outputs: a branch checked out in a linked worktree is prefixed
+    # `+ `, and a detached HEAD prints `* (HEAD detached at <sha>)`. Both survive a
+    # `lstrip("* ")` and would be reported as stale branches that do not exist.
     merged = [
-        line.strip().lstrip("* ").strip()
-        for line in git(repo, "branch", "--merged", f"origin/{branch}").splitlines()
-        if line.strip() and line.strip().lstrip("* ").strip() not in (branch, "main", "master")
+        name
+        for name in git(
+            repo,
+            "for-each-ref",
+            "--format=%(refname:short)",
+            f"--merged=origin/{branch}",
+            "refs/heads",
+        ).split()
+        if name not in (branch, "main", "master")
     ]
-    worktrees = max(0, len(git(repo, "worktree", "list").splitlines()) - 1)
+    # git reports resolved real paths, and on macOS /tmp is a symlink to /private/tmp, so
+    # an unresolved comparison counts the repository's own main worktree.
+    own = repo.resolve()
+    worktrees = sum(
+        1
+        for line in git(repo, "worktree", "list", "--porcelain").splitlines()
+        if line.startswith("worktree ")
+        and Path(line[len("worktree ") :].strip()).resolve() != own
+        and not any(marker in line for marker in MANAGED_WORKTREE_MARKERS)
+    )
     tracked = len([line for line in git(repo, "ls-files").splitlines() if line])
 
     flags = []
@@ -141,7 +174,7 @@ def survey(repo: Path) -> dict:
 def collect(root: Path) -> list[dict]:
     rows = []
     for child in sorted(root.iterdir()):
-        if not child.is_dir() or child.name in HARD_EXCLUDE:
+        if not child.is_dir() or child.name.lower() in HARD_EXCLUDE:
             continue
         if not (child / ".git").exists():
             continue
@@ -184,19 +217,33 @@ def render(rows: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def notify(rows: list[dict], env_file: Path | None) -> int:
+def load_env_file(env_file: Path) -> None:
+    """Read KEY=VALUE pairs, tolerating the shapes a real .env uses.
+
+    `export KEY="value"` is standard in a file meant to be sourced, and leaving the
+    quotes attached produces a Telegram URL with a quote inside the token.
+    """
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        key, value = line.split("=", 1)
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        os.environ.setdefault(key.strip(), value)
+
+
+def notify(rows: list[dict], env_file: Path | None, api_base: str) -> int:
     flagged = [r for r in rows if r["flags"]]
     if not flagged:
         print("notify: nothing flagged, no message sent")
         return 0
 
     if env_file and env_file.is_file():
-        for line in env_file.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, value = line.split("=", 1)
-            os.environ.setdefault(key.strip(), value.strip())
+        load_env_file(env_file)
 
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat = os.environ.get("TELEGRAM_USER_ID")
@@ -212,33 +259,45 @@ def notify(rows: list[dict], env_file: Path | None) -> int:
     text = "\n".join(body)[:4000]
 
     data = urllib.parse.urlencode({"chat_id": chat, "text": text}).encode()
-    request = urllib.request.Request(
-        f"https://api.telegram.org/bot{token}/sendMessage", data=data
-    )
+    request = urllib.request.Request(f"{api_base}/bot{token}/sendMessage", data=data)
+    # The report is the product; the push is best effort. A dropped Wi-Fi connection on a
+    # Sunday must not make the job look broken, so delivery problems print and exit 0.
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
             ok = json.loads(response.read()).get("ok") is True
-    except Exception as exc:  # noqa: BLE001 - a failed push must not fail the report
+    except Exception as exc:  # noqa: BLE001 - any transport error is reported, not raised
         print(f"notify: push failed ({exc})")
-        return 1
+        return 0
     print("notify: pushed" if ok else "notify: Telegram rejected the message")
-    return 0 if ok else 1
+    return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", default=str(Path.home() / "personal_project"))
+    parser.add_argument(
+        "--root",
+        default=str(Path.home() / "personal_project"),
+        help="directory holding the agent repositories (the installer passes the real one)",
+    )
     parser.add_argument("--json", action="store_true", dest="as_json")
     parser.add_argument("--notify", action="store_true")
     parser.add_argument(
         "--env-file",
-        default=str(Path.home() / "personal_project" / "general-personal-agent" / ".env"),
-        help="file holding TELEGRAM_BOT_TOKEN and TELEGRAM_USER_ID",
+        help="file holding TELEGRAM_BOT_TOKEN and TELEGRAM_USER_ID; "
+        "defaults to general-personal-agent/.env under --root",
     )
+    parser.add_argument("--api-base", default=TELEGRAM_API_BASE, help=argparse.SUPPRESS)
     parser.add_argument("--out", help="also write the markdown report to this path")
     args = parser.parse_args()
 
     root = Path(args.root).expanduser()
+    # Derived from --root, not from a hardcoded layout: repos live under ~/personal_project
+    # on one machine and ~/src on another, and a fixed default silently points at neither.
+    env_file = (
+        Path(args.env_file).expanduser()
+        if args.env_file
+        else root / "general-personal-agent" / ".env"
+    )
     if not root.is_dir():
         print(f"FAIL: {root} is not a directory")
         return 1
@@ -257,7 +316,7 @@ def main() -> int:
             Path(args.out).write_text(report, encoding="utf-8")
 
     if args.notify:
-        return notify(rows, Path(args.env_file).expanduser())
+        return notify(rows, env_file, args.api_base)
     return 0
 
 

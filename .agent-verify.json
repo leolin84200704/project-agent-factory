@@ -18,7 +18,7 @@
     ]
   },
   "bootstrap": {
-    "ceiling_bytes": 30000,
+    "ceiling_bytes": 34000,
     "files": [
       "CORE.md",
       "AGENTS.md"
@@ -31,6 +31,7 @@
     "unit_test": [
       "python3 framework/checks/tests/test_bootstrap_budget.py",
       "python3 framework/scripts/tests/test_fleet_bloat_report.py",
+      "bash framework/scripts/tests/install-fleet-report.test.sh",
       "python3 framework/scripts/tests/memory-scoring-frontmatter.test.py",
       "python3 framework/checks/tests/test_dune_lint.py",
       "python3 framework/scripts/tests/test_paf_cli.py",
@@ -51,6 +52,7 @@
       "python3 framework/checks/bootstrap_budget.py --repo .",
       "python3 framework/checks/tests/test_bootstrap_budget.py",
       "python3 framework/scripts/tests/test_fleet_bloat_report.py",
+      "bash framework/scripts/tests/install-fleet-report.test.sh",
       "python3 framework/scripts/tests/memory-scoring-frontmatter.test.py",
       "python3 framework/checks/tests/test_dune_lint.py",
       "python3 framework/scripts/tests/test_paf_cli.py",

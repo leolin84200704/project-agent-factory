@@ -65,7 +65,9 @@ def main() -> int:
     if not isinstance(files, list) or not files:
         print("FAIL: `bootstrap.files` must be a non-empty list of repo-relative paths")
         return 1
-    if not isinstance(ceiling, int) or ceiling <= 0:
+    # bool subclasses int in Python, so `"ceiling_bytes": true` would otherwise read as a
+    # one-byte ceiling and fail every repo for the wrong reason.
+    if isinstance(ceiling, bool) or not isinstance(ceiling, int) or ceiling <= 0:
         print("FAIL: `bootstrap.ceiling_bytes` must be a positive integer")
         return 1
 

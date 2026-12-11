@@ -147,6 +147,22 @@ def main() -> int:
         1,
         "positive integer",
     )
+    # bool subclasses int, so a boolean would pass an `isinstance(..., int)` guard and act
+    # as a one-byte ceiling.
+    case(
+        "a boolean ceiling fails rather than acting as one byte",
+        {"version": 1, "bootstrap": {"ceiling_bytes": True, "files": ["CORE.md"]}},
+        {"CORE.md": 10},
+        1,
+        "positive integer",
+    )
+    case(
+        "a string ceiling fails",
+        {"version": 1, "bootstrap": {"ceiling_bytes": "1000", "files": ["CORE.md"]}},
+        {"CORE.md": 10},
+        1,
+        "positive integer",
+    )
     # Declared, present on disk, absent from the index: only a git-index check catches it,
     # and a local pass with a CI failure is the exact asymmetry being prevented.
     case(

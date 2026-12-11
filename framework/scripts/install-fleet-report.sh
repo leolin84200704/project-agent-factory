@@ -24,7 +24,13 @@ LOG_DIR="$FACTORY_ROOT/logs"
 HOUR="${FLEET_REPORT_HOUR:-12}"
 MINUTE="${FLEET_REPORT_MINUTE:-0}"
 
+usage() {
+    sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//'
+}
+
 case "${1:-}" in
+    "")
+        ;;
     --status)
         launchctl list | grep "$LABEL" || echo "not loaded"
         [ -f "$PLIST" ] && echo "plist: $PLIST" || echo "plist: absent"
@@ -36,11 +42,34 @@ case "${1:-}" in
         echo "uninstalled $LABEL"
         exit 0
         ;;
+    --dry)
+        # Print the plist that would be written without touching launchd, so the
+        # generation path is checkable in a test.
+        DRY=1
+        ;;
+    *)
+        # Falling through on an unknown flag would silently install the job, which is the
+        # opposite of what someone typing --help expects.
+        echo "error: unknown option '$1'" >&2
+        usage >&2
+        exit 2
+        ;;
 esac
 
 if [ ! -f "$REPORT" ]; then
     echo "error: $REPORT not found" >&2
     exit 1
+fi
+
+DRY="${DRY:-0}"
+
+# The repositories live beside the factory checkout, so the survey root is derived from
+# it rather than assumed. On a ~/src layout a hardcoded ~/personal_project default would
+# make every scheduled run fail with "not a directory".
+FLEET_ROOT="$(dirname "$FACTORY_ROOT")"
+
+if [ "$DRY" = "1" ]; then
+    PLIST=$(mktemp)
 fi
 
 mkdir -p "$LOG_DIR" "$HOME/Library/LaunchAgents"
@@ -57,6 +86,8 @@ cat > "$PLIST" <<PLISTEOF
         <string>/usr/bin/env</string>
         <string>python3</string>
         <string>$REPORT</string>
+        <string>--root</string>
+        <string>$FLEET_ROOT</string>
         <string>--notify</string>
         <string>--out</string>
         <string>$LOG_DIR/fleet-bloat-latest.md</string>
@@ -85,10 +116,17 @@ cat > "$PLIST" <<PLISTEOF
 </plist>
 PLISTEOF
 
+if [ "$DRY" = "1" ]; then
+    cat "$PLIST"
+    rm -f "$PLIST"
+    exit 0
+fi
+
 launchctl unload "$PLIST" 2>/dev/null || true
 launchctl load "$PLIST"
 
 echo "installed $LABEL (Sunday ${HOUR}:$(printf '%02d' "$MINUTE"))"
 echo "  report: $REPORT"
+echo "  survey root: $FLEET_ROOT"
 echo "  output: $LOG_DIR/fleet-bloat-latest.md"
 launchctl list | grep "$LABEL" || true
