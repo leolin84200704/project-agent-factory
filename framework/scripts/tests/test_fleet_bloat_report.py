@@ -25,8 +25,9 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "fleet-bloat-report.py"
 
-# Kept in step with the script's own constant; a fixture has to exceed it to be flagged.
+# Kept in step with the script's own constants; a fixture has to exceed one to be flagged.
 CLONE_DIRTY_ALERT = 25
+LESSON_PR_COUNT_ALERT = 10
 
 GIT_LOCAL_ENV_VARS = (
     "GIT_DIR",
@@ -94,7 +95,13 @@ def add_merged_branches(repo: Path, count: int) -> None:
         subprocess.run(["git", "branch", f"merged-{i}"], cwd=repo, env=env, check=True)
 
 
-def run(root: Path, *extra: str, fetch: bool = False, path_prefix: Path | None = None) -> tuple[int, str]:
+def run(
+    root: Path,
+    *extra: str,
+    fetch: bool = False,
+    path_prefix: Path | None = None,
+    path_only: Path | None = None,
+) -> tuple[int, str]:
     """Invoke the report against a fixture root.
 
     Fixtures build one or two repositories, which is below the production floor that stops a
@@ -107,12 +114,15 @@ def run(root: Path, *extra: str, fetch: bool = False, path_prefix: Path | None =
     point of the report — reading `origin/<branch>` rather than the working tree — so leaving
     them unexercised would let the exact bug this was written to fix pass every case.
     `path_prefix` prepends a directory to PATH, which is how a stub `gh` gets exercised
-    through the real subprocess boundary.
+    through the real subprocess boundary. `path_only` *replaces* PATH, which is the only way
+    to test a binary being absent: prepending cannot hide the host's own `gh`.
     """
     heartbeat = root / "heartbeat.json"
     env = clean_env()
     if path_prefix is not None:
         env["PATH"] = f"{path_prefix}:{env.get('PATH', '')}"
+    if path_only is not None:
+        env["PATH"] = str(path_only)
     proc = subprocess.run(
         [
             sys.executable, str(SCRIPT), "--root", str(root),
@@ -139,21 +149,58 @@ def commit_file(repo: Path, rel: str, body: str = "x") -> None:
     )
 
 
-def push(repo: Path) -> None:
-    env = clean_env()
-    branch = subprocess.run(
+def current_branch(repo: Path) -> str:
+    return subprocess.run(
         ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-        cwd=repo, env=env, capture_output=True, text=True, check=True,
+        cwd=repo, env=clean_env(), capture_output=True, text=True, check=True,
     ).stdout.strip()
-    subprocess.run(["git", "push", "-q", "origin", branch], cwd=repo, env=env, check=True)
+
+
+def push(repo: Path) -> None:
+    subprocess.run(
+        ["git", "push", "-q", "origin", current_branch(repo)],
+        cwd=repo, env=clean_env(), check=True,
+    )
 
 
 def rewind(repo: Path, commits: int) -> None:
-    """Move the checkout back, leaving the remote ahead — a stale clone, exactly."""
+    """Move the checkout back, leaving the remote ahead — a stale clone, exactly.
+
+    `git reset --hard` moves the branch and nothing else, so the caller must also run
+    `forget_remote_ref` to make the clone's *knowledge* of the remote stale.
+    """
     subprocess.run(
         ["git", "reset", "--hard", "-q", f"HEAD~{commits}"],
         cwd=repo, env=clean_env(), check=True,
     )
+
+
+def forget_remote_ref(repo: Path) -> None:
+    """Point this clone's `origin/<branch>` back at the checked-out commit.
+
+    `git push` advances the pusher's own `refs/remotes/origin/<branch>`, so a fixture that
+    pushes and then rewinds leaves the clone already knowing the newest commit. Every
+    assertion about "reading the remote" would then pass with the fetch deleted outright.
+    Rewinding the tracking ref too means the fresh answer can only have come from a fetch.
+    """
+    subprocess.run(
+        ["git", "update-ref", f"refs/remotes/origin/{current_branch(repo)}", "HEAD"],
+        cwd=repo, env=clean_env(), check=True,
+    )
+
+
+def isolated_bin(directory: Path) -> Path:
+    """A PATH holding `git` and nothing else — in particular, no `gh`.
+
+    The survey still needs `git` to recognise a repository at all, so the assertions that
+    follow a missing-`gh` run double as the check that this symlink worked: a `git` that
+    could not run would leave no rows to assert against.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    real_git = shutil.which("git")
+    if real_git:
+        (directory / "git").symlink_to(real_git)
+    return directory
 
 
 def write_stub_gh(directory: Path, payload: str, exit_code: int = 0) -> Path:
@@ -628,6 +675,36 @@ def main() -> int:
 
         plain = make_repo(root, "no-dreamer", load=10)
 
+        def dreamer(name: str, days_old: int, instance: dict | None = None) -> Path:
+            """A repo with a dream pipeline, one log of a given age, and maybe a cadence."""
+            repo = make_repo(root, name, load=10)
+            (repo / "scripts").mkdir()
+            (repo / "scripts" / "run-dream.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+            (repo / "logs").mkdir()
+            stamp = (date.today() - timedelta(days=days_old)).isoformat()
+            (repo / "logs" / f"dream-{stamp}.md").write_text("x", encoding="utf-8")
+            if instance is not None:
+                (repo / ".agent-factory").mkdir()
+                (repo / ".agent-factory" / "instance.json").write_text(
+                    json.dumps(instance), encoding="utf-8"
+                )
+            return repo
+
+        # The 72h floor, pinned on both sides. Without it a 24h cadence fires at
+        # 2 * 24 + 12 = 60h, so a 3-day-old log — one skipped night and a late restart —
+        # would alert. 4 days is past the floor and must still alert.
+        dreamer("floor-dreamer", 3)
+        dreamer("past-floor-dreamer", 4)
+        # A declaration that is not a positive integer is not a declaration: it must fall
+        # back to the default rather than widen the limit to something unfalsifiable.
+        dreamer("zero-cadence", 4, instance={"dream": {"cadence_hours": 0}})
+        dreamer("bool-cadence", 4, instance={"dream": {"cadence_hours": True}})
+        dreamer("broken-instance", 4)
+        (root / "broken-instance" / ".agent-factory").mkdir()
+        (root / "broken-instance" / ".agent-factory" / "instance.json").write_text(
+            "{not json", encoding="utf-8"
+        )
+
         _, as_json = run(root, "--json")
         rows = {r["repo"]: r for r in json.loads(as_json)}
         check(
@@ -657,24 +734,45 @@ def main() -> int:
             rows["fresh-dreamer"]["dream"]["visibility"] == "local-only",
             rows["fresh-dreamer"]["dream"]["visibility"],
         )
-
-        declared = make_repo(root, "declared-cadence", load=10)
-        (declared / "scripts").mkdir()
-        (declared / "scripts" / "run-dream.sh").write_text("#!/bin/bash\n", encoding="utf-8")
-        (declared / ".agent-factory").mkdir()
-        (declared / ".agent-factory" / "instance.json").write_text(
-            json.dumps({"dream": {"cadence_hours": 72}}), encoding="utf-8"
+        check(
+            "the 72h floor keeps a 3-day-old log under the limit, not the 60h arithmetic",
+            not any("dream" in f for f in rows["floor-dreamer"]["flags"]),
+            str(rows["floor-dreamer"]["flags"]),
         )
-        (declared / "logs").mkdir()
-        five_days = (date.today() - timedelta(days=5)).isoformat()
-        (declared / "logs" / f"dream-{five_days}.md").write_text("x", encoding="utf-8")
+        check(
+            "a 4-day-old log is past the floor and flagged",
+            any("last dream log is 4 days old" in f
+                for f in rows["past-floor-dreamer"]["flags"]),
+            str(rows["past-floor-dreamer"]["flags"]),
+        )
+        for bad in ("zero-cadence", "bool-cadence", "broken-instance"):
+            check(
+                f"an unusable cadence declaration falls back to the default ({bad})",
+                rows[bad]["dream"]["cadence"] == 24
+                and rows[bad]["dream"]["declared_cadence"] is False
+                and any("last dream log is 4 days old" in f for f in rows[bad]["flags"]),
+                f"{rows[bad]['dream']} flags={rows[bad]['flags']}",
+            )
+
+        # A declared 72h cadence lands at max(2 * 72 + 12, 72) = 156h = 6.5 days: wide
+        # enough for a 5-day gap, and still an alert at 7 days. A widened limit that never
+        # fires is just an exemption.
+        dreamer("declared-cadence", 5, instance={"dream": {"cadence_hours": 72}})
+        dreamer("declared-but-late", 7, instance={"dream": {"cadence_hours": 72}})
         _, as_json = run(root, "--json")
         rows = {r["repo"]: r for r in json.loads(as_json)}
         check(
             "a declared 72h cadence widens its own limit",
             rows["declared-cadence"]["dream"]["cadence"] == 72
+            and rows["declared-cadence"]["dream"]["declared_cadence"] is True
             and not any("dream" in f for f in rows["declared-cadence"]["flags"]),
             str(rows["declared-cadence"]["flags"]),
+        )
+        check(
+            "a declared cadence still has a limit that fires",
+            any("past the 6.5-day limit for its 72h cadence" in f
+                for f in rows["declared-but-late"]["flags"]),
+            str(rows["declared-but-late"]["flags"]),
         )
     finally:
         shutil.rmtree(root, ignore_errors=True)
@@ -772,6 +870,31 @@ def main() -> int:
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
+    # A --root that does not exist at all is the same failure as an empty one: an unmounted
+    # volume or a renamed layout. It must not leave last week's healthy heartbeat behind.
+    root = Path(tempfile.mkdtemp(prefix="fleet-"))
+    try:
+        heartbeat = root / "heartbeat.json"
+        heartbeat.write_text(json.dumps({"ran_at": "old", "vacuous": False}), encoding="utf-8")
+        proc = subprocess.run(
+            [
+                sys.executable, str(SCRIPT), "--root", str(root / "nowhere"),
+                "--min-repos", "1", "--heartbeat", str(heartbeat), "--no-fetch",
+            ],
+            capture_output=True, text=True, env=clean_env(),
+        )
+        state = json.loads(heartbeat.read_text(encoding="utf-8"))
+        check(
+            "a nonexistent root fails and marks the heartbeat vacuous",
+            proc.returncode == 1
+            and "is not a directory" in (proc.stdout + proc.stderr)
+            and state["vacuous"] is True
+            and state["ran_at"] != "old",
+            f"exit {proc.returncode}; {state}",
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
     # --- THE REMOTE PATH: a stale checkout must not be read as the fleet's state -
     # This is the bug the whole report was rewritten for. The clone's newest dream log is
     # three weeks old and the remote's is from yesterday; reading the working tree flags a
@@ -789,8 +912,21 @@ def main() -> int:
             commit_file(repo, f"filler/{i}.md")
         push(repo)
         rewind(repo, 61)
+        forget_remote_ref(repo)
 
         make_repo(root, "filler-x", load=10)
+
+        # The clone now knows nothing newer than its own 21-day-old log: `origin/<branch>`
+        # points at the same commit as HEAD, and only the report's own fetch can move it.
+        behind_before = subprocess.run(
+            ["git", "rev-list", "--count", f"HEAD..origin/{current_branch(repo)}"],
+            cwd=repo, env=clean_env(), capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        check(
+            "the fixture starts with a stale origin ref, so only a fetch can refresh it",
+            behind_before == "0",
+            f"origin/<branch> was already {behind_before} commits ahead before the run",
+        )
 
         _, as_json = run(root, "--json", fetch=True)
         rows = {r["repo"]: r for r in json.loads(as_json)}
@@ -826,10 +962,61 @@ def main() -> int:
             and stale_rows["stale-clone"]["clone"]["behind"] is None,
             str(stale_rows["stale-clone"]["dream"]),
         )
+        # The footer has to name the unreachable repositories specifically. A footer that
+        # fires for every repository, or for none, says nothing about which columns to
+        # distrust — and `filler-x` has no remote at all while `stale-clone` was just read.
+        marker = "could not be read from their remote"
+        _, markdown = run(root, fetch=True)
+        footer = markdown.split(marker)[-1].split("## Flagged")[0] if marker in markdown else ""
         check(
-            "the report names the repositories it could not read",
-            "could not be read from their remote" in run(root)[1],
+            "the report names only the repositories it could not read",
+            marker in markdown and "`filler-x`" in footer and "`stale-clone`" not in footer,
+            f"footer: {footer.strip()[:160]!r}",
+        )
+        check(
+            "with no fetch at all, every repository is named as unread",
+            marker in run(root)[1],
             "footer missing",
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # --- the pipeline itself, and its cadence, are read from origin too ----------
+    # A clone that never pulled a newly added `run-dream.sh` would otherwise be surveyed as
+    # a repository that is not expected to dream, and a cadence changed upstream would be
+    # measured against the old number. Here neither file exists in the working tree.
+    root = Path(tempfile.mkdtemp(prefix="fleet-"))
+    try:
+        repo = make_repo_with_origin(root, "remote-pipeline", load=10)
+        commit_file(repo, "scripts/run-dream.sh", "#!/bin/bash\n")
+        commit_file(
+            repo, ".agent-factory/instance.json", json.dumps({"dream": {"cadence_hours": 72}})
+        )
+        five_days = (date.today() - timedelta(days=5)).isoformat()
+        commit_file(repo, f"logs/dream-{five_days}.md")
+        push(repo)
+        rewind(repo, 3)
+        forget_remote_ref(repo)
+        check(
+            "the fixture's working tree has neither file before the run",
+            not (repo / "scripts" / "run-dream.sh").exists()
+            and not (repo / ".agent-factory" / "instance.json").exists(),
+            "the local checkout still carries the files the remote read is meant to find",
+        )
+
+        _, as_json = run(root, "--json", fetch=True)
+        row = {r["repo"]: r for r in json.loads(as_json)}["remote-pipeline"]
+        check(
+            "a run-dream.sh present only on origin is still a dream pipeline",
+            row["dream"]["runs_dream"] is True and row["dream"]["days"] == 5,
+            str(row["dream"]),
+        )
+        check(
+            "the cadence is read from origin when the working tree has no instance.json",
+            row["dream"]["cadence"] == 72
+            and row["dream"]["declared_cadence"] is True
+            and not any("dream" in f for f in row["flags"]),
+            f"{row['dream']} flags={row['flags']}",
         )
     finally:
         shutil.rmtree(root, ignore_errors=True)
@@ -864,9 +1051,11 @@ def main() -> int:
 
         old = (date.today() - timedelta(days=40)).isoformat()
         recent = (date.today() - timedelta(days=2)).isoformat()
+        # The young PR comes first on purpose: with the oldest at index 0, taking the
+        # first-seen age instead of the maximum would pass this just as well.
         payload = json.dumps([
-            {"number": 1, "headRefName": "lesson/gpa/a", "createdAt": f"{old}T00:00:00Z"},
             {"number": 2, "headRefName": "lesson/gpa/b", "createdAt": f"{recent}T00:00:00Z"},
+            {"number": 1, "headRefName": "lesson/gpa/a", "createdAt": f"{old}T00:00:00Z"},
             {"number": 3, "headRefName": "feat/not-a-lesson", "createdAt": f"{old}T00:00:00Z"},
         ])
         binstub = root / "bin"
@@ -903,6 +1092,41 @@ def main() -> int:
             str(rows["backlog-factory"]),
         )
 
+        # Depth alone, with nothing yet old: eleven PRs two days old is a consumer that has
+        # stopped consuming, and the age threshold alone would not see it for three weeks.
+        write_stub_gh(binstub, json.dumps([
+            {"number": 200 + i, "headRefName": f"lesson/gpa/young-{i}",
+             "createdAt": f"{recent}T00:00:00Z"}
+            for i in range(LESSON_PR_COUNT_ALERT + 1)
+        ]))
+        _, as_json = run(root, "--json", fetch=True, path_prefix=binstub)
+        rows = {r["repo"]: r for r in json.loads(as_json)}
+        backlog = rows["backlog-factory"]["lessons"]
+        check(
+            "a deep backlog of young PRs is flagged on count alone",
+            backlog["count"] == LESSON_PR_COUNT_ALERT + 1
+            and backlog["oldest_days"] == 2
+            and any(f"{LESSON_PR_COUNT_ALERT + 1} lesson pull requests waiting" in f
+                    for f in rows["backlog-factory"]["flags"]),
+            str(rows["backlog-factory"]),
+        )
+
+        # Count over the threshold with no usable dates at all: the flag still has to read
+        # as a backlog rather than as "oldest None days".
+        write_stub_gh(binstub, json.dumps([
+            {"number": 300 + i, "headRefName": f"lesson/gpa/undated-{i}", "createdAt": ""}
+            for i in range(LESSON_PR_COUNT_ALERT + 1)
+        ]))
+        _, as_json = run(root, "--json", fetch=True, path_prefix=binstub)
+        rows = {r["repo"]: r for r in json.loads(as_json)}
+        check(
+            "a dateless backlog is flagged without printing a None age",
+            rows["backlog-factory"]["lessons"]["oldest_days"] is None
+            and any("oldest age unreadable" in f for f in rows["backlog-factory"]["flags"])
+            and not any("None" in f for f in rows["backlog-factory"]["flags"]),
+            str(rows["backlog-factory"]["flags"]),
+        )
+
         write_stub_gh(binstub, "not json at all", exit_code=1)
         _, as_json = run(root, "--json", fetch=True, path_prefix=binstub)
         rows = {r["repo"]: r for r in json.loads(as_json)}
@@ -913,13 +1137,26 @@ def main() -> int:
             str(rows["backlog-factory"]),
         )
 
-        empty_bin = root / "emptybin"
-        empty_bin.mkdir()
-        code, out = run(root, "--json", fetch=True, path_prefix=empty_bin)
+        # `gh` absent from PATH entirely — the launchd case. PATH is *replaced* here, not
+        # prepended: a prefix cannot hide the host's own `gh`, so the FileNotFoundError this
+        # is meant to exercise would never be raised on a machine that has `gh` installed.
+        only_git = isolated_bin(root / "onlygit")
         check(
-            "a missing gh does not abort the survey",
-            code == 0,
-            out.strip()[-200:],
+            "the isolated PATH really has no gh",
+            shutil.which("gh", path=str(only_git)) is None,
+            f"found {shutil.which('gh', path=str(only_git))}",
+        )
+        code, out = run(root, "--json", fetch=True, path_only=only_git)
+        # Parsed defensively: if the isolated PATH broke `git` too, the survey finds no
+        # repositories and this must read as a failure rather than as a traceback.
+        gh_rows = {r["repo"]: r for r in json.loads(out)} if code == 0 else {}
+        gh_factory = gh_rows.get("backlog-factory") or {}
+        check(
+            "a missing gh costs one column, not the survey",
+            code == 0
+            and (gh_factory.get("lessons") or {}).get("reachable") is False
+            and any("could not be read" in f for f in gh_factory.get("flags", [])),
+            out.strip()[-300:],
         )
 
         _, as_json = run(root, "--json", path_prefix=binstub)

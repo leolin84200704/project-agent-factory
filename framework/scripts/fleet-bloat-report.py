@@ -161,18 +161,21 @@ def parse_iso_date(text: str) -> date | None:
         return None
 
 
-def declared_dream_cadence(repo: Path) -> int | None:
-    """Hours between consolidation runs, as the repository declares them.
+def remote_file(repo: Path, branch: str, rel: str) -> str | None:
+    """Contents of a file as `origin/<branch>` has it, or None if it cannot be read there.
 
-    The cadence currently lives in bash inside each `run-dream.sh`, where no other process
-    can read it, so most repositories return None and are measured against the default.
+    None covers both "not tracked on the remote" and "the read failed", which every caller
+    resolves the same way: fall back to the working tree. Several repositories gitignore
+    `.agent-factory/`, so on those the local copy is the only copy there is.
     """
-    instance = repo / ".agent-factory" / "instance.json"
-    if not instance.is_file():
-        return None
+    ok, body = git_ok(repo, "show", f"origin/{branch}:{rel}")
+    return body if ok else None
+
+
+def cadence_from_instance(text: str) -> int | None:
     try:
-        data = json.loads(instance.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+        data = json.loads(text)
+    except json.JSONDecodeError:
         return None
     if not isinstance(data, dict):
         return None
@@ -185,6 +188,50 @@ def declared_dream_cadence(repo: Path) -> int | None:
     return None
 
 
+def declared_dream_cadence(repo: Path, branch: str, remote_ok: bool) -> int | None:
+    """Hours between consolidation runs, as the repository declares them.
+
+    Read from `origin/<branch>` first: a clone that has not pulled for a month would
+    otherwise be measured against a cadence the fleet has since changed. The working tree
+    is the fallback, not the authority.
+
+    The cadence currently lives in bash inside each `run-dream.sh`, where no other process
+    can read it, so most repositories return None and are measured against the default.
+    """
+    sources: list[str] = []
+    if remote_ok:
+        remote = remote_file(repo, branch, ".agent-factory/instance.json")
+        if remote is not None:
+            sources.append(remote)
+    instance = repo / ".agent-factory" / "instance.json"
+    if instance.is_file():
+        try:
+            sources.append(instance.read_text(encoding="utf-8"))
+        except OSError:
+            pass
+    for text in sources:
+        hours = cadence_from_instance(text)
+        if hours is not None:
+            return hours
+    return None
+
+
+def runs_dream_pipeline(repo: Path, branch: str, remote_ok: bool) -> bool:
+    """Whether this repository has a consolidation pipeline at all.
+
+    Either copy counts. A survey that asked only the working tree would miss a
+    `run-dream.sh` added on `origin/<branch>` and never pulled, and that repository would
+    then be reported as one that is not expected to dream — silence read as health again.
+    """
+    if remote_ok:
+        ok, listing = git_ok(
+            repo, "ls-tree", "--name-only", f"origin/{branch}", "scripts/run-dream.sh"
+        )
+        if ok and listing.strip():
+            return True
+    return (repo / "scripts" / "run-dream.sh").is_file()
+
+
 def dream_state(repo: Path, branch: str, remote_ok: bool) -> dict:
     """Days since the newest dream log, and how much of that this host can actually see.
 
@@ -192,11 +239,10 @@ def dream_state(repo: Path, branch: str, remote_ok: bool) -> dict:
     history exists only on the machine that produced it and a survey from anywhere else can
     say nothing about them.
     """
-    runs_dream = (repo / "scripts" / "run-dream.sh").is_file()
-    if not runs_dream:
+    if not runs_dream_pipeline(repo, branch, remote_ok):
         return {"runs_dream": False, "visibility": "n/a", "days": None, "cadence": None}
 
-    declared = declared_dream_cadence(repo)
+    declared = declared_dream_cadence(repo, branch, remote_ok)
     cadence = declared or DEFAULT_DREAM_CADENCE_HOURS
     newest: date | None = None
     visibility = "unknown"
@@ -417,9 +463,14 @@ def survey(repo: Path, fetch: bool = True) -> dict:
             lessons["count"] > LESSON_PR_COUNT_ALERT
             or (lessons["oldest_days"] or 0) > LESSON_PR_AGE_ALERT_DAYS
         ):
+            # Every `createdAt` can be missing or malformed while the count still trips the
+            # depth threshold, and "oldest None days" reads as a bug in the report rather
+            # than as a backlog worth draining.
+            oldest = lessons["oldest_days"]
+            age = f"oldest {oldest} days" if oldest is not None else "oldest age unreadable"
             flags.append(
-                f"{lessons['count']} lesson pull requests waiting, oldest "
-                f"{lessons['oldest_days']} days — the consolidator is not keeping up"
+                f"{lessons['count']} lesson pull requests waiting, {age}"
+                " — the consolidator is not keeping up"
             )
 
     return {
@@ -601,7 +652,9 @@ def write_heartbeat(path: str, **fields: object) -> None:
             encoding="utf-8",
         )
     except OSError as exc:  # noqa: BLE001 - the report is the product; the heartbeat is not
-        print(f"heartbeat: could not write {target} ({exc})")
+        # stderr, not stdout: under `--json` the report *is* stdout, and a note about an
+        # unwritable heartbeat mixed into it makes the whole run unparseable downstream.
+        print(f"heartbeat: could not write {target} ({exc})", file=sys.stderr)
 
 
 def main() -> int:
@@ -648,6 +701,10 @@ def main() -> int:
     )
     if not root.is_dir():
         print(f"FAIL: {root} is not a directory")
+        # Same reason as the empty-root branch below: a wrong or unmounted --root must not
+        # leave last week's `vacuous: false` heartbeat on disk for a session to read as
+        # proof that the last run was fine.
+        write_heartbeat(args.heartbeat, repos_checked=0, vacuous=True)
         return 1
 
     rows = collect(root, fetch=not args.no_fetch)
