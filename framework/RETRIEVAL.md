@@ -98,7 +98,7 @@ Memory pipelines die silently (real case: 2026-06-08 → 2026-07-01, three weeks
 | L4 check found STM out-of-sync | Fix STM in same turn | Note discrepancy in journal entry |
 | Leo gives behavioral correction | Personal `AGENTS.md`（本檔所在 factory repo）if universal; instance CLAUDE.md if job-specific; + journal | Never require the same correction twice |
 | Universal engineering lesson (not job-specific) | `framework/ENGINEERING-LESSONS.md`（本檔所在 factory repo）— Leo-confirmed edits commit direct; instance proposals go through a lesson PR (see `CONTRIBUTING.md`) | Keeps portable lessons out of the job instance |
-| Universal **agent-design** lesson (memory architecture, retrieval discipline, feedback loops, pipeline reliability, LLM gating, tool loops) | `personal-agent-factory/lessons-inbox/{date}-{instance}-{slug}.md` — a file with no section number, consumed by the weekly consolidator | `PATTERNS.md` is a numbered catalogue whose numbers are cited elsewhere, so an instance that assigns its own number collides with every sibling instance (`PATTERNS.md` §43) |
+| Universal **agent-design** lesson (memory architecture, retrieval discipline, feedback loops, pipeline reliability, LLM gating, tool loops) | `personal-agent-factory/lessons-inbox/{date}-{instance}-{slug}.md` on a `lesson/{instance}/{slug}` branch + PR — a file with no section number, consumed by the weekly consolidator | `PATTERNS.md` is a numbered catalogue whose numbers are cited elsewhere, so an instance that assigns its own number collides with every sibling instance (`PATTERNS.md` §43). A different repository from `project-agent-factory`; resolve it separately |
 | End of non-trivial session | Journal entry (below) | |
 
 ## Session journaling (L3a)

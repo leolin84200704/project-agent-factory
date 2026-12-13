@@ -56,18 +56,29 @@ Execute applicable operations:
 
 1. **Distill journal** — For `undistilled_journal` entries: extract generalizable insights (Decisions + why, ruled-out approaches, user feedback) into the appropriate LTM file (emr-integration.md, patterns.md, repos.md, ticket-routing.md). Set `distilled: true` in the entry's frontmatter. This is the ONLY path by which LTM gets written — the work loop never writes LTM directly.
 
-   **Universal-lesson routing** — if an insight is a job-agnostic engineering discipline (would hold at any employer/project), file it to the owning factory. **Write a lesson file; do not edit the destination catalogue and do not open a pull request against it.**
+   **Universal-lesson routing** — if an insight would hold at any employer or project, file it to the owning factory. **Two destinations, two different procedures. Classify first, because the procedures are not interchangeable.**
 
-   Where a lesson goes by kind:
-   - **Engineering discipline** (ticket work, DB, deploy, prod) → `project-agent-factory`, `framework/ENGINEERING-LESSONS.md`.
-   - **Agent design** (memory architecture, retrieval discipline, feedback loops, pipeline reliability, LLM gating, tool loops) → `personal-agent-factory`, `lessons-inbox/`.
+   | Kind | Destination | Procedure |
+   |---|---|---|
+   | **Engineering discipline** — ticket work, DB, deploy, prod, incident handling | `project-agent-factory`, `framework/ENGINEERING-LESSONS.md` | Lane A: branch + PR, unchanged |
+   | **Agent design** — memory architecture, retrieval discipline, feedback loops, pipeline reliability, LLM gating, tool loops | `personal-agent-factory`, `lessons-inbox/` | Lane B: position-free file, no PR |
 
-   1. Resolve `$FACTORY`: probe `~/src/project-agent-factory`, then `~/personal_project/project-agent-factory`; take the first that exists. The directory name must be exactly `project-agent-factory` — never infer it from cwd or any other repo. The agent-design factory sits beside it as `personal-agent-factory`. If neither path exists, skip and note it in the dream log (do NOT skip silently on a typo'd path — probing both known locations is the whole point).
-   2. `git -C $FACTORY pull`, then grep the destination — skip if already covered.
-   3. Write `lessons-inbox/{YYYY-MM-DD}-{instance}-{slug}.md` with the frontmatter that directory's README specifies (`instance`, `source` carrying a date, `target` as `new` or an existing pattern id), commit, and push to `main`. Inbox files may name the real artifact, because the consolidator re-reads the source and because de-identification happens when the lesson is promoted.
-   4. **Do not assign a section number and do not touch `PATTERNS.md`.** The catalogue asserts contiguous numbering and its numbers are cited from instance manifests and from other patterns. When each instance guessed the next free number, six branches claimed the same one and merging any of them broke CI on the rest, so nineteen proposals sat unmergeable for two months. Position assignment belongs to the weekly consolidator, which sees every pending lesson at once. The rule is `PATTERNS.md` §43.
-   5. If push is unavailable: leave the same file in `framework/proposals/{date}-{slug}.md` and commit to main as an unreviewed inbox item.
-   6. Append the one-line summary to this instance's own `.agent-factory/manifest.json` `lessonsLearned[]`, and list the filed lessons in the dream log.
+   The two differ because of the destination's shape, not its subject. `ENGINEERING-LESSONS.md` is an unnumbered append-only list, so parallel branches merge cleanly and that lane has merged well over a hundred PRs. `PATTERNS.md` is a numbered catalogue whose numbers are cited from instance manifests and from other patterns, and whose CI asserts the numbering is contiguous, so parallel branches each guessing the next free number collide and none of them can merge (`PATTERNS.md` §43).
+
+   **Lane A — engineering discipline, unchanged:**
+   1. Resolve `$FACTORY`: probe `~/src/project-agent-factory`, then `~/personal_project/project-agent-factory`; take the first that exists. The directory name must be exactly `project-agent-factory` — never infer it from cwd or any other repo. If neither path exists, skip and note it in the dream log (do NOT skip silently on a typo'd path — probing both known locations is the whole point).
+   2. `git -C $FACTORY pull`, then grep `framework/ENGINEERING-LESSONS.md` — skip if already covered.
+   3. Create branch `lesson/{instance}/{slug}`, append the **de-identified** lesson (no company/customer names, internal hostnames, ticket ids) to the matching section, commit + push, open a PR with `gh pr create` using the CONTRIBUTING format (Source / Why universal with >=2 cases or an incident / Example / Target — identifying details belong HERE, in the PR body, not the file). Do NOT merge.
+   4. If `gh` or push is unavailable: write the same content to `$FACTORY/framework/proposals/{date}-{slug}.md` and commit to main as an unreviewed inbox item.
+
+   **Lane B — agent design:**
+   1. Resolve `$PATTERN_FACTORY` separately from `$FACTORY`: probe `~/src/personal-agent-factory`, then `~/personal_project/personal-agent-factory`; take the first that exists. It is a different repository from `project-agent-factory` and one does not imply the other. If neither path exists, skip and note it in the dream log.
+   2. `git -C $PATTERN_FACTORY pull`, then grep `PATTERNS.md` — skip if already covered.
+   3. Create branch `lesson/{instance}/{slug}`, write `lessons-inbox/{YYYY-MM-DD}-{instance}-{slug}.md` with the frontmatter that directory's README specifies (`instance`, `source` carrying a date, `target` as `new` or an existing pattern id), commit + push, and open a PR with `gh pr create`. Inbox files may name the real artifact, because the consolidator re-reads the source and de-identification happens when the lesson is promoted. Never push to `main` directly.
+   4. **Do not assign a section number and do not touch `PATTERNS.md`.** Position assignment belongs to the weekly consolidator, which is the only thing that sees every pending lesson at once.
+   5. If `gh` or push is unavailable: write the same file to `$PATTERN_FACTORY/proposals/{date}-{slug}.md` instead. Note that repository's CI asserts `proposals/` is empty, so a file left there fails its gate by design and will be noticed.
+
+   Both lanes: append the one-line summary to this instance's own `.agent-factory/manifest.json` `lessonsLearned[]`, and list the filed lessons in the dream log.
 
 2. **Extract** — For `lasting_insight` STM files: extract Lessons Learned to the appropriate LTM file. Grep the target LTM file first; don't duplicate if already extracted.
 

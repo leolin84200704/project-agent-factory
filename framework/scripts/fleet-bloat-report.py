@@ -68,9 +68,10 @@ NEAR_CEILING = 0.90
 
 STALE_BRANCH_ALERT = 3
 
-# A dream that runs every N hours is not late until it has missed two full runs, and never
-# before three nights have passed. The floor matters because a 72-hour cadence multiplied
-# naively waits over a week, which is too slow for a deadline-carrying agent.
+# A dream that runs every N hours is not late until it has missed two full runs. The floor
+# raises the limit for fast cadences so a single skipped night is not an alert: a 24-hour
+# cadence would otherwise fire at 60 hours, and 72 hours is three missed nights. A 72-hour
+# cadence lands at 156 hours, which is two missed runs, as intended.
 DEFAULT_DREAM_CADENCE_HOURS = 24
 DREAM_STALE_FLOOR_HOURS = 72
 
@@ -107,30 +108,57 @@ HEURISTIC_BOOTSTRAP = (
 
 
 def git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        # `git` missing from launchd's PATH used to raise out of the repository walk, before
+        # the run reached the floor check that would have reported the problem.
+        return ""
     return proc.stdout if proc.returncode == 0 else ""
 
 
-def git_ok(repo: Path, *args: str) -> tuple[bool, str]:
+def git_ok(repo: Path, *args: str, timeout: int = 60) -> tuple[bool, str]:
     """Like `git`, but says whether the command succeeded.
 
     The plain helper collapses "the command failed" into "the output was empty", which is
     the shape that turns a broken run into a clean-looking report. Checks whose answer
     depends on telling those two apart use this one.
+
+    `GIT_TERMINAL_PROMPT=0` turns a credential prompt into an error. Without it a scheduled
+    run against a remote whose credentials expired blocks on stdin forever.
     """
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return False, ""
     return proc.returncode == 0, proc.stdout
 
 
 def fetch_origin(repo: Path, branch: str) -> bool:
     if not git(repo, "remote").strip():
         return False
-    ok, _ = git_ok(repo, "fetch", "--quiet", "origin", branch)
+    ok, _ = git_ok(repo, "fetch", "--quiet", "origin", branch, timeout=120)
     return ok
+
+
+def parse_iso_date(text: str) -> date | None:
+    """A malformed date must cost one row, never the whole report.
+
+    `logs/dream-2026-99-99.md` is a plausible typo and `date.fromisoformat` raises on it,
+    which would abort the survey of every remaining repository.
+    """
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
 
 
 def declared_dream_cadence(repo: Path) -> int | None:
@@ -144,7 +172,9 @@ def declared_dream_cadence(repo: Path) -> int | None:
         return None
     try:
         data = json.loads(instance.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, OSError):
+        return None
+    if not isinstance(data, dict):
         return None
     dream = data.get("dream")
     if not isinstance(dream, dict):
@@ -166,7 +196,8 @@ def dream_state(repo: Path, branch: str, remote_ok: bool) -> dict:
     if not runs_dream:
         return {"runs_dream": False, "visibility": "n/a", "days": None, "cadence": None}
 
-    cadence = declared_dream_cadence(repo) or DEFAULT_DREAM_CADENCE_HOURS
+    declared = declared_dream_cadence(repo)
+    cadence = declared or DEFAULT_DREAM_CADENCE_HOURS
     newest: date | None = None
     visibility = "unknown"
 
@@ -174,21 +205,25 @@ def dream_state(repo: Path, branch: str, remote_ok: bool) -> dict:
         ok, listing = git_ok(repo, "ls-tree", "-r", "--name-only", f"origin/{branch}", "logs/")
         if ok:
             dates = sorted(
-                m.group(1)
+                d
                 for line in listing.splitlines()
                 if (m := re.search(r"logs/dream-(\d{4}-\d{2}-\d{2})", line))
+                and (d := parse_iso_date(m.group(1))) is not None
             )
             if dates:
-                newest = date.fromisoformat(dates[-1])
+                newest = dates[-1]
                 visibility = "remote"
 
     if newest is None:
         local = sorted((repo / "logs").glob("dream-*")) if (repo / "logs").is_dir() else []
         local_dates = sorted(
-            m.group(1) for p in local if (m := re.search(r"dream-(\d{4}-\d{2}-\d{2})", p.name))
+            d
+            for p in local
+            if (m := re.search(r"dream-(\d{4}-\d{2}-\d{2})", p.name))
+            and (d := parse_iso_date(m.group(1))) is not None
         )
         if local_dates:
-            newest = date.fromisoformat(local_dates[-1])
+            newest = local_dates[-1]
             # Present only on disk means this is the producing host, or a copy of it. Either
             # way the number cannot be confirmed from anywhere else.
             visibility = "local-only"
@@ -199,12 +234,13 @@ def dream_state(repo: Path, branch: str, remote_ok: bool) -> dict:
         "visibility": visibility,
         "days": days,
         "cadence": cadence,
-        "declared_cadence": declared_dream_cadence(repo) is not None,
+        "declared_cadence": declared is not None,
     }
 
 
 def clone_divergence(repo: Path, branch: str, remote_ok: bool) -> dict:
-    dirty = len([line for line in git(repo, "status", "--porcelain").splitlines() if line])
+    status_ok, status = git_ok(repo, "status", "--porcelain")
+    dirty = len([line for line in status.splitlines() if line]) if status_ok else None
     behind: int | None = None
     if remote_ok:
         ok, counts = git_ok(
@@ -220,9 +256,13 @@ def is_factory(repo: Path) -> bool:
     if not manifest.is_file():
         return False
     try:
-        return "factory" in json.loads(manifest.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
         return False
+    return isinstance(data, dict) and "factory" in data
+
+
+UNREACHABLE_BACKLOG = {"reachable": False, "count": None, "oldest_days": None}
 
 
 def lesson_backlog(repo: Path) -> dict:
@@ -231,22 +271,35 @@ def lesson_backlog(repo: Path) -> dict:
     Producers emit these continuously; a consumer runs weekly. The depth and the age of the
     oldest are the two numbers that say whether the consumer is keeping up, and they used to
     be visible to nobody.
+
+    Every way this can fail returns `reachable: False` rather than raising. A missing `gh` on
+    launchd's PATH or a stalled network must cost this one column, not the whole survey.
     """
-    proc = subprocess.run(
-        ["gh", "pr", "list", "--state", "open", "--limit", "200",
-         "--json", "number,headRefName,createdAt"],
-        cwd=repo, capture_output=True, text=True,
-    )
+    try:
+        proc = subprocess.run(
+            ["gh", "pr", "list", "--state", "open", "--limit", "200",
+             "--json", "number,headRefName,createdAt"],
+            cwd=repo, capture_output=True, text=True, timeout=60,
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        return dict(UNREACHABLE_BACKLOG)
     if proc.returncode != 0:
-        return {"reachable": False, "count": None, "oldest_days": None}
+        return dict(UNREACHABLE_BACKLOG)
     try:
         prs = json.loads(proc.stdout or "[]")
     except json.JSONDecodeError:
-        return {"reachable": False, "count": None, "oldest_days": None}
-    lessons = [p for p in prs if str(p.get("headRefName", "")).startswith("lesson/")]
+        return dict(UNREACHABLE_BACKLOG)
+    if not isinstance(prs, list):
+        return dict(UNREACHABLE_BACKLOG)
+    lessons = [
+        p for p in prs
+        if isinstance(p, dict) and str(p.get("headRefName", "")).startswith("lesson/")
+    ]
     oldest = None
     for pr in lessons:
-        created = date.fromisoformat(str(pr["createdAt"])[:10])
+        created = parse_iso_date(str(pr.get("createdAt", ""))[:10])
+        if created is None:
+            continue
         age = (date.today() - created).days
         oldest = age if oldest is None else max(oldest, age)
     return {"reachable": True, "count": len(lessons), "oldest_days": oldest}
@@ -296,7 +349,9 @@ def survey(repo: Path, fetch: bool = True) -> dict:
     remote_ok = fetch_origin(repo, branch) if fetch else False
     dream = dream_state(repo, branch, remote_ok)
     clone = clone_divergence(repo, branch, remote_ok)
-    lessons = lesson_backlog(repo) if is_factory(repo) else None
+    # The backlog is read over the network, so `--no-fetch` must suppress it too. A flag
+    # documented as "skip network" that still issues `gh pr list` is a lie about the run.
+    lessons = lesson_backlog(repo) if (fetch and is_factory(repo)) else None
     # for-each-ref returns bare ref names. Parsing `git branch --merged` instead would
     # miscount two standard outputs: a branch checked out in a linked worktree is prefixed
     # `+ `, and a detached HEAD prints `* (HEAD detached at <sha>)`. Both survive a
@@ -352,7 +407,7 @@ def survey(repo: Path, fetch: bool = True) -> dict:
             f"local checkout is {clone['behind']:,} commits behind origin/{branch}, "
             "so anything measured from its working tree is unreliable"
         )
-    if clone["dirty"] > CLONE_DIRTY_ALERT:
+    if clone["dirty"] is not None and clone["dirty"] > CLONE_DIRTY_ALERT:
         flags.append(f"{clone['dirty']} uncommitted changes in the working tree")
 
     if lessons is not None:
@@ -486,11 +541,18 @@ def load_env_file(env_file: Path) -> None:
         os.environ.setdefault(key.strip(), value)
 
 
-def notify(rows: list[dict], env_file: Path | None, api_base: str) -> int:
+def notify(rows: list[dict], env_file: Path | None, api_base: str) -> bool | None:
+    """Push if anything is flagged, and report what actually happened.
+
+    The return value feeds the heartbeat, so it has to distinguish three outcomes: True for a
+    confirmed delivery, False for a failure, rejection or missing credentials, and None for a
+    quiet week where nothing was sent. Collapsing those is how a heartbeat ends up recording
+    a healthy push through the exact network outage it exists to surface.
+    """
     flagged = [r for r in rows if r["flags"]]
     if not flagged:
         print("notify: nothing flagged, no message sent")
-        return 0
+        return None
 
     if env_file and env_file.is_file():
         load_env_file(env_file)
@@ -499,7 +561,7 @@ def notify(rows: list[dict], env_file: Path | None, api_base: str) -> int:
     chat = os.environ.get("TELEGRAM_USER_ID")
     if not token or not chat:
         print("notify: skipped (no credentials)")
-        return 0
+        return False
 
     body = [f"Fleet health report {date.today().isoformat()} — {len(flagged)} flagged"]
     for r in flagged:
@@ -517,9 +579,9 @@ def notify(rows: list[dict], env_file: Path | None, api_base: str) -> int:
             ok = json.loads(response.read()).get("ok") is True
     except Exception as exc:  # noqa: BLE001 - any transport error is reported, not raised
         print(f"notify: push failed ({exc})")
-        return 0
+        return False
     print("notify: pushed" if ok else "notify: Telegram rejected the message")
-    return 0
+    return ok
 
 
 def write_heartbeat(path: str, **fields: object) -> None:
@@ -591,6 +653,9 @@ def main() -> int:
     rows = collect(root, fetch=not args.no_fetch)
     if not rows:
         print(f"FAIL: no git repositories found under {root}")
+        # Without this the previous week's `vacuous: false` heartbeat stays on disk and a
+        # session reading it concludes the last run was fine.
+        write_heartbeat(args.heartbeat, repos_checked=0, vacuous=True)
         return 1
 
     # A run that surveyed two repositories has usually lost `git` or been pointed at the
@@ -613,8 +678,7 @@ def main() -> int:
 
     pushed: bool | None = None
     if args.notify:
-        notify(rows, env_file, args.api_base)
-        pushed = os.environ.get("TELEGRAM_BOT_TOKEN") is not None
+        pushed = notify(rows, env_file, args.api_base)
 
     write_heartbeat(
         args.heartbeat,

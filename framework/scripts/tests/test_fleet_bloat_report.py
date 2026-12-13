@@ -94,27 +94,80 @@ def add_merged_branches(repo: Path, count: int) -> None:
         subprocess.run(["git", "branch", f"merged-{i}"], cwd=repo, env=env, check=True)
 
 
-def run(root: Path, *extra: str) -> tuple[int, str]:
+def run(root: Path, *extra: str, fetch: bool = False, path_prefix: Path | None = None) -> tuple[int, str]:
     """Invoke the report against a fixture root.
 
     Fixtures build one or two repositories, which is below the production floor that stops a
     nearly-empty survey from reporting a clean fleet, so the floor is lowered here and
     asserted on its own below. The heartbeat is redirected so a test run never overwrites the
-    real one, and the fetch is skipped because fixture remotes are local bare repos whose
-    reachability is not what any of these cases are about.
+    real one.
+
+    `fetch=True` exercises the remote-read paths for real against the local bare repos
+    `make_repo_with_origin` creates, with no network involved. Those paths carry the whole
+    point of the report — reading `origin/<branch>` rather than the working tree — so leaving
+    them unexercised would let the exact bug this was written to fix pass every case.
+    `path_prefix` prepends a directory to PATH, which is how a stub `gh` gets exercised
+    through the real subprocess boundary.
     """
     heartbeat = root / "heartbeat.json"
+    env = clean_env()
+    if path_prefix is not None:
+        env["PATH"] = f"{path_prefix}:{env.get('PATH', '')}"
     proc = subprocess.run(
         [
             sys.executable, str(SCRIPT), "--root", str(root),
-            "--min-repos", "1", "--heartbeat", str(heartbeat), "--no-fetch",
+            "--min-repos", "1", "--heartbeat", str(heartbeat),
+            *([] if fetch else ["--no-fetch"]),
             *extra,
         ],
         capture_output=True,
         text=True,
-        env=clean_env(),
+        env=env,
     )
     return proc.returncode, proc.stdout + proc.stderr
+
+
+def commit_file(repo: Path, rel: str, body: str = "x") -> None:
+    target = repo / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(body, encoding="utf-8")
+    env = clean_env()
+    subprocess.run(["git", "add", "-A"], cwd=repo, env=env, check=True)
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", rel],
+        cwd=repo, env=env, check=True,
+    )
+
+
+def push(repo: Path) -> None:
+    env = clean_env()
+    branch = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=repo, env=env, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    subprocess.run(["git", "push", "-q", "origin", branch], cwd=repo, env=env, check=True)
+
+
+def rewind(repo: Path, commits: int) -> None:
+    """Move the checkout back, leaving the remote ahead — a stale clone, exactly."""
+    subprocess.run(
+        ["git", "reset", "--hard", "-q", f"HEAD~{commits}"],
+        cwd=repo, env=clean_env(), check=True,
+    )
+
+
+def write_stub_gh(directory: Path, payload: str, exit_code: int = 0) -> Path:
+    """A `gh` on PATH that answers with fixed JSON, so the real subprocess call is tested."""
+    directory.mkdir(parents=True, exist_ok=True)
+    stub = directory / "gh"
+    stub.write_text(
+        "#!/bin/bash\n"
+        f"cat <<'STUBEOF'\n{payload}\nSTUBEOF\n"
+        f"exit {exit_code}\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    return stub
 
 
 class FakeTelegram:
@@ -664,7 +717,7 @@ def main() -> int:
             json.dumps({"agentName": "an-instance"}), encoding="utf-8"
         )
         make_repo(root, "filler", load=10)
-        _, as_json = run(root, "--json")
+        _, as_json = run(root, "--json", fetch=True)
         rows = {r["repo"]: r for r in json.loads(as_json)}
         check(
             "an instance repo is not asked for a lesson backlog",
@@ -694,6 +747,228 @@ def main() -> int:
         check(
             "the heartbeat records when and how much was surveyed",
             state["repos_checked"] == 2 and "ran_at" in state and state["vacuous"] is False,
+            str(state),
+        )
+        check(
+            "a run that pushed nothing records notify_ok as null, not false",
+            state["notify_ok"] is None,
+            str(state.get("notify_ok")),
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # --- an empty root must not leave last week's healthy heartbeat in place -----
+    root = Path(tempfile.mkdtemp(prefix="fleet-"))
+    try:
+        heartbeat = root / "heartbeat.json"
+        heartbeat.write_text(json.dumps({"ran_at": "old", "vacuous": False}), encoding="utf-8")
+        code, _ = run(root)
+        state = json.loads(heartbeat.read_text(encoding="utf-8"))
+        check(
+            "an empty root overwrites the stale heartbeat as vacuous",
+            code == 1 and state["vacuous"] is True and state["ran_at"] != "old",
+            str(state),
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # --- THE REMOTE PATH: a stale checkout must not be read as the fleet's state -
+    # This is the bug the whole report was rewritten for. The clone's newest dream log is
+    # three weeks old and the remote's is from yesterday; reading the working tree flags a
+    # healthy agent as dead.
+    root = Path(tempfile.mkdtemp(prefix="fleet-"))
+    try:
+        repo = make_repo_with_origin(root, "stale-clone", load=10)
+        commit_file(repo, "scripts/run-dream.sh", "#!/bin/bash\n")
+        old = (date.today() - timedelta(days=21)).isoformat()
+        commit_file(repo, f"logs/dream-{old}.md")
+        push(repo)
+        fresh = (date.today() - timedelta(days=1)).isoformat()
+        commit_file(repo, f"logs/dream-{fresh}.md")
+        for i in range(60):
+            commit_file(repo, f"filler/{i}.md")
+        push(repo)
+        rewind(repo, 61)
+
+        make_repo(root, "filler-x", load=10)
+
+        _, as_json = run(root, "--json", fetch=True)
+        rows = {r["repo"]: r for r in json.loads(as_json)}
+        row = rows["stale-clone"]
+        check(
+            "the remote's newest dream log wins over the stale working tree",
+            row["dream"]["days"] == 1 and row["dream"]["visibility"] == "remote",
+            f"days={row['dream']['days']} visibility={row['dream']['visibility']}",
+        )
+        check(
+            "a healthy agent behind a stale clone is not flagged as stale",
+            not any("last dream log" in f for f in row["flags"]),
+            str(row["flags"]),
+        )
+        check(
+            "the behind-count is measured and flagged",
+            row["clone"]["behind"] == 61
+            and any("61 commits behind" in f for f in row["flags"]),
+            f"behind={row['clone']['behind']} flags={row['flags']}",
+        )
+        check(
+            "a reachable remote is recorded as read",
+            row["remote_read"] is True,
+            str(row["remote_read"]),
+        )
+
+        _, no_fetch = run(root, "--json")
+        stale_rows = {r["repo"]: r for r in json.loads(no_fetch)}
+        check(
+            "without a fetch the same repo reports its local log and says so",
+            stale_rows["stale-clone"]["dream"]["days"] == 21
+            and stale_rows["stale-clone"]["dream"]["visibility"] == "local-only"
+            and stale_rows["stale-clone"]["clone"]["behind"] is None,
+            str(stale_rows["stale-clone"]["dream"]),
+        )
+        check(
+            "the report names the repositories it could not read",
+            "could not be read from their remote" in run(root)[1],
+            "footer missing",
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # --- a malformed dream date costs one row, not the whole report --------------
+    root = Path(tempfile.mkdtemp(prefix="fleet-"))
+    try:
+        broken = make_repo(root, "broken-date", load=10)
+        (broken / "scripts").mkdir()
+        (broken / "scripts" / "run-dream.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+        (broken / "logs").mkdir()
+        (broken / "logs" / "dream-2026-99-99.md").write_text("x", encoding="utf-8")
+        make_repo(root, "filler-y", load=10)
+        code, out = run(root)
+        check(
+            "an impossible date does not abort the survey",
+            code == 0 and "filler-y" in out,
+            out.strip()[-200:],
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # --- the lesson backlog, through a real subprocess boundary ------------------
+    root = Path(tempfile.mkdtemp(prefix="fleet-"))
+    try:
+        factory = make_repo(root, "backlog-factory", load=10)
+        (factory / ".agent-factory").mkdir()
+        (factory / ".agent-factory" / "manifest.json").write_text(
+            json.dumps({"factory": "backlog-factory"}), encoding="utf-8"
+        )
+        make_repo(root, "filler-z", load=10)
+
+        old = (date.today() - timedelta(days=40)).isoformat()
+        recent = (date.today() - timedelta(days=2)).isoformat()
+        payload = json.dumps([
+            {"number": 1, "headRefName": "lesson/gpa/a", "createdAt": f"{old}T00:00:00Z"},
+            {"number": 2, "headRefName": "lesson/gpa/b", "createdAt": f"{recent}T00:00:00Z"},
+            {"number": 3, "headRefName": "feat/not-a-lesson", "createdAt": f"{old}T00:00:00Z"},
+        ])
+        binstub = root / "bin"
+        write_stub_gh(binstub, payload)
+        _, as_json = run(root, "--json", fetch=True, path_prefix=binstub)
+        rows = {r["repo"]: r for r in json.loads(as_json)}
+        backlog = rows["backlog-factory"]["lessons"]
+        check(
+            "only lesson/ branches are counted",
+            backlog["count"] == 2,
+            str(backlog),
+        )
+        check(
+            "the oldest age is the maximum, not the first seen",
+            backlog["oldest_days"] == 40,
+            str(backlog),
+        )
+        check(
+            "an over-age backlog is flagged",
+            any("2 lesson pull requests waiting, oldest 40 days" in f
+                for f in rows["backlog-factory"]["flags"]),
+            str(rows["backlog-factory"]["flags"]),
+        )
+
+        write_stub_gh(binstub, json.dumps([
+            {"number": 2, "headRefName": "lesson/gpa/b", "createdAt": f"{recent}T00:00:00Z"},
+        ]))
+        _, as_json = run(root, "--json", fetch=True, path_prefix=binstub)
+        rows = {r["repo"]: r for r in json.loads(as_json)}
+        check(
+            "a small, young backlog is not flagged",
+            rows["backlog-factory"]["lessons"]["count"] == 1
+            and not any("lesson pull requests" in f for f in rows["backlog-factory"]["flags"]),
+            str(rows["backlog-factory"]),
+        )
+
+        write_stub_gh(binstub, "not json at all", exit_code=1)
+        _, as_json = run(root, "--json", fetch=True, path_prefix=binstub)
+        rows = {r["repo"]: r for r in json.loads(as_json)}
+        check(
+            "an unreachable factory is flagged rather than reported as empty",
+            rows["backlog-factory"]["lessons"]["reachable"] is False
+            and any("could not be read" in f for f in rows["backlog-factory"]["flags"]),
+            str(rows["backlog-factory"]),
+        )
+
+        empty_bin = root / "emptybin"
+        empty_bin.mkdir()
+        code, out = run(root, "--json", fetch=True, path_prefix=empty_bin)
+        check(
+            "a missing gh does not abort the survey",
+            code == 0,
+            out.strip()[-200:],
+        )
+
+        _, as_json = run(root, "--json", path_prefix=binstub)
+        rows = {r["repo"]: r for r in json.loads(as_json)}
+        check(
+            "--no-fetch suppresses the network read entirely",
+            rows["backlog-factory"]["lessons"] is None,
+            str(rows["backlog-factory"]["lessons"]),
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # --- notify_ok must record what happened, not whether a token existed --------
+    root = Path(tempfile.mkdtemp(prefix="fleet-"))
+    try:
+        make_repo(root, "flagged-repo", load=90_000)
+        make_repo(root, "filler-w", load=10)
+        env_file = root / "creds.env"
+        env_file.write_text(
+            'export TELEGRAM_BOT_TOKEN="tok"\nexport TELEGRAM_USER_ID="42"\n', encoding="utf-8"
+        )
+        heartbeat = root / "heartbeat.json"
+        run(root, "--notify", "--env-file", str(env_file), "--api-base", "http://127.0.0.1:1")
+        state = json.loads(heartbeat.read_text(encoding="utf-8"))
+        check(
+            "a failed push records notify_ok false, not true",
+            state["notify_ok"] is False,
+            str(state),
+        )
+
+        telegram = FakeTelegram()
+        try:
+            run(root, "--notify", "--env-file", str(env_file), "--api-base", telegram.base)
+            state = json.loads(heartbeat.read_text(encoding="utf-8"))
+            check(
+                "a confirmed push records notify_ok true",
+                state["notify_ok"] is True,
+                str(state),
+            )
+        finally:
+            telegram.stop()
+
+        no_creds = root / "empty.env"
+        no_creds.write_text("", encoding="utf-8")
+        run(root, "--notify", "--env-file", str(no_creds), "--api-base", "http://127.0.0.1:1")
+        state = json.loads(heartbeat.read_text(encoding="utf-8"))
+        check(
+            "a skipped push for missing credentials records notify_ok false",
+            state["notify_ok"] is False,
             str(state),
         )
     finally:
