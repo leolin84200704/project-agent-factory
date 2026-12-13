@@ -20,9 +20,13 @@ import subprocess
 import sys
 import tempfile
 import threading
+from datetime import date, timedelta
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "fleet-bloat-report.py"
+
+# Kept in step with the script's own constant; a fixture has to exceed it to be flagged.
+CLONE_DIRTY_ALERT = 25
 
 GIT_LOCAL_ENV_VARS = (
     "GIT_DIR",
@@ -91,8 +95,21 @@ def add_merged_branches(repo: Path, count: int) -> None:
 
 
 def run(root: Path, *extra: str) -> tuple[int, str]:
+    """Invoke the report against a fixture root.
+
+    Fixtures build one or two repositories, which is below the production floor that stops a
+    nearly-empty survey from reporting a clean fleet, so the floor is lowered here and
+    asserted on its own below. The heartbeat is redirected so a test run never overwrites the
+    real one, and the fetch is skipped because fixture remotes are local bare repos whose
+    reachability is not what any of these cases are about.
+    """
+    heartbeat = root / "heartbeat.json"
     proc = subprocess.run(
-        [sys.executable, str(SCRIPT), "--root", str(root), *extra],
+        [
+            sys.executable, str(SCRIPT), "--root", str(root),
+            "--min-repos", "1", "--heartbeat", str(heartbeat), "--no-fetch",
+            *extra,
+        ],
         capture_output=True,
         text=True,
         env=clean_env(),
@@ -505,6 +522,179 @@ def main() -> int:
             "an empty root fails instead of reporting nothing",
             code == 1 and "no git repositories found" in out,
             out.strip()[-120:],
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # --- a nearly-empty survey fails rather than reporting a clean fleet ---------
+    root = Path(tempfile.mkdtemp(prefix="fleet-"))
+    try:
+        make_repo(root, "only-one", load=10)
+        heartbeat = root / "hb.json"
+        proc = subprocess.run(
+            [
+                sys.executable, str(SCRIPT), "--root", str(root),
+                "--heartbeat", str(heartbeat), "--no-fetch",
+            ],
+            capture_output=True, text=True, env=clean_env(),
+        )
+        out = proc.stdout + proc.stderr
+        check(
+            "surveying fewer repos than the floor fails",
+            proc.returncode == 1 and "expected at least" in out,
+            out.strip()[-160:],
+        )
+        check(
+            "the vacuous run still leaves a heartbeat",
+            heartbeat.is_file() and json.loads(heartbeat.read_text())["vacuous"] is True,
+            "heartbeat missing or not marked vacuous",
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # --- dream recency, and the difference between unknown and clean -------------
+    root = Path(tempfile.mkdtemp(prefix="fleet-"))
+    try:
+        fresh = make_repo(root, "fresh-dreamer", load=10)
+        (fresh / "scripts").mkdir()
+        (fresh / "scripts" / "run-dream.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+        (fresh / "logs").mkdir()
+        recent = (date.today() - timedelta(days=1)).isoformat()
+        (fresh / "logs" / f"dream-{recent}.md").write_text("x", encoding="utf-8")
+
+        stale = make_repo(root, "stale-dreamer", load=10)
+        (stale / "scripts").mkdir()
+        (stale / "scripts" / "run-dream.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+        (stale / "logs").mkdir()
+        old = (date.today() - timedelta(days=20)).isoformat()
+        (stale / "logs" / f"dream-{old}.md").write_text("x", encoding="utf-8")
+
+        silent = make_repo(root, "silent-dreamer", load=10)
+        (silent / "scripts").mkdir()
+        (silent / "scripts" / "run-dream.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+
+        plain = make_repo(root, "no-dreamer", load=10)
+
+        _, as_json = run(root, "--json")
+        rows = {r["repo"]: r for r in json.loads(as_json)}
+        check(
+            "a recent dream is not flagged",
+            not any("dream" in f for f in rows["fresh-dreamer"]["flags"]),
+            str(rows["fresh-dreamer"]["flags"]),
+        )
+        check(
+            "a dream 20 days old is flagged",
+            any("last dream log is 20 days old" in f for f in rows["stale-dreamer"]["flags"]),
+            str(rows["stale-dreamer"]["flags"]),
+        )
+        check(
+            "a dream pipeline with no visible log reports unknown, not clean",
+            any("no dream log is visible" in f for f in rows["silent-dreamer"]["flags"])
+            and rows["silent-dreamer"]["dream"]["visibility"] == "unknown",
+            str(rows["silent-dreamer"]["flags"]),
+        )
+        check(
+            "a repo without a dream pipeline is not asked about dreams",
+            rows["no-dreamer"]["dream"]["runs_dream"] is False
+            and not any("dream" in f for f in rows["no-dreamer"]["flags"]),
+            str(rows["no-dreamer"]["flags"]),
+        )
+        check(
+            "a log found only on disk is marked local-only",
+            rows["fresh-dreamer"]["dream"]["visibility"] == "local-only",
+            rows["fresh-dreamer"]["dream"]["visibility"],
+        )
+
+        declared = make_repo(root, "declared-cadence", load=10)
+        (declared / "scripts").mkdir()
+        (declared / "scripts" / "run-dream.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+        (declared / ".agent-factory").mkdir()
+        (declared / ".agent-factory" / "instance.json").write_text(
+            json.dumps({"dream": {"cadence_hours": 72}}), encoding="utf-8"
+        )
+        (declared / "logs").mkdir()
+        five_days = (date.today() - timedelta(days=5)).isoformat()
+        (declared / "logs" / f"dream-{five_days}.md").write_text("x", encoding="utf-8")
+        _, as_json = run(root, "--json")
+        rows = {r["repo"]: r for r in json.loads(as_json)}
+        check(
+            "a declared 72h cadence widens its own limit",
+            rows["declared-cadence"]["dream"]["cadence"] == 72
+            and not any("dream" in f for f in rows["declared-cadence"]["flags"]),
+            str(rows["declared-cadence"]["flags"]),
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # --- clone divergence, the thing that corrupts every other measurement -------
+    root = Path(tempfile.mkdtemp(prefix="fleet-"))
+    try:
+        make_repo(root, "filler-a", load=10)
+        make_repo(root, "filler-b", load=10)
+        dirty = make_repo(root, "dirty-clone", load=10)
+        for i in range(CLONE_DIRTY_ALERT + 2):
+            (dirty / f"untracked-{i}.md").write_text("x", encoding="utf-8")
+        _, as_json = run(root, "--json")
+        rows = {r["repo"]: r for r in json.loads(as_json)}
+        check(
+            "many uncommitted changes are flagged",
+            any("uncommitted changes" in f for f in rows["dirty-clone"]["flags"]),
+            str(rows["dirty-clone"]["flags"]),
+        )
+        check(
+            "a clean checkout is not flagged for divergence",
+            not any("uncommitted" in f or "behind" in f for f in rows["filler-a"]["flags"]),
+            str(rows["filler-a"]["flags"]),
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # --- the lesson backlog is only asked of a factory repository ----------------
+    root = Path(tempfile.mkdtemp(prefix="fleet-"))
+    try:
+        factory = make_repo(root, "a-factory", load=10)
+        (factory / ".agent-factory").mkdir()
+        (factory / ".agent-factory" / "manifest.json").write_text(
+            json.dumps({"factory": "a-factory", "role": "canonical-pattern-factory"}),
+            encoding="utf-8",
+        )
+        instance = make_repo(root, "an-instance", load=10)
+        (instance / ".agent-factory").mkdir()
+        (instance / ".agent-factory" / "manifest.json").write_text(
+            json.dumps({"agentName": "an-instance"}), encoding="utf-8"
+        )
+        make_repo(root, "filler", load=10)
+        _, as_json = run(root, "--json")
+        rows = {r["repo"]: r for r in json.loads(as_json)}
+        check(
+            "an instance repo is not asked for a lesson backlog",
+            rows["an-instance"]["lessons"] is None,
+            str(rows["an-instance"]["lessons"]),
+        )
+        check(
+            "a factory repo is asked, and an unreachable answer is not silent",
+            rows["a-factory"]["lessons"] is not None
+            and (
+                rows["a-factory"]["lessons"]["reachable"] is False
+                or rows["a-factory"]["lessons"]["count"] is not None
+            ),
+            str(rows["a-factory"]["lessons"]),
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # --- the heartbeat a session reads to notice this job stopped ----------------
+    root = Path(tempfile.mkdtemp(prefix="fleet-"))
+    try:
+        make_repo(root, "one", load=10)
+        make_repo(root, "two", load=10)
+        heartbeat = root / "heartbeat.json"
+        run(root)
+        state = json.loads(heartbeat.read_text(encoding="utf-8"))
+        check(
+            "the heartbeat records when and how much was surveyed",
+            state["repos_checked"] == 2 and "ran_at" in state and state["vacuous"] is False,
+            str(state),
         )
     finally:
         shutil.rmtree(root, ignore_errors=True)

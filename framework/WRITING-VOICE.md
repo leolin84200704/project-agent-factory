@@ -180,9 +180,36 @@ Leo 給的骨架是這樣：要說診所遇到了什麼困難，我們觀察了�
 | Leo 問細節時用講故事的邏輯 | `AGENTS.md`，「溝通偏好」底下；範例在本檔 4.5 |
 | 稱謂 | 各 workspace 的 `CLAUDE.md` |
 
+## 5.5 送出前的攔截已經上線（2026-11-20）
+
+這些規則不只寫在文件裡。`vibrant-america-auto` 在 2026-11-20 把整條迴圈做完了，所以這一節的規則在
+那個 instance 是第 5 階的攔截層，不是第 7 階的文件（階梯見 `ENFORCEMENT-LADDER.md`）：
+
+| 元件 | 做什麼 |
+|---|---|
+| `vibrant_america_auto/voice.py` | 18 條確定性檢查，含 `colon_heavy`、`paren_heavy`、`arrow`、`formal_word`、`celebration`、`chatbot_phrase`、`slack_full_stop`、`dm_name`，依 `telegram` / `slack` / `email` / `comment` 四種通道分流，而且用密度門檻而不是零容忍 |
+| `vibrant_america_auto/ticket_graph.py` | 送出前跑 `voice.lint`，把 findings 連同學到的規則交給 critic 重寫 |
+| `vibrant_america_auto/learn.py` | 把 agent 草稿對上 Leo 實際送出的最終版本，產生成對樣本 |
+| `tests/test_voice.py` 加 `evals run --suite voice` | 每個 PR 和每次 push 都跑 |
+
+從 humanizer 那類 repo（`ariadoss/humanize`、`blader/humanizer`）借兩條規則，它們的英文檢查項
+（em dash、delve、tapestry）不適用中文輸出，但這兩條適用：**指數歸零不是目標**，一個被標記但確實
+生動、具體、讀起來自然的詞該留著；還有**不准為了消掉標記而換同義詞**，那會把作者的聲音抹平。
+
+已知缺口一個，2026-12-13 查到：`ticket_graph.py` 的 `except ClaudeError:` 寫 hitl log 之後直接
+`return {}`，而 `store.record_score(..., kind="gate")` 在它後面，所以 critic 掛掉的時候草稿沒過閘門
+就送出，而分數序列仍然顯示 100% 健康。這違反 `PATTERNS.md` §1 自己那條「fail-open 事件要分開計數」。
+修法是在那個 handler 裡記 `kind="gate_fail_open"`，並且在
+`gate_fail_open / (gate + gate_fail_open) > 0.10` 時告警。
+
 ## 6. 還沒做的事
 
-- lis instance 的 daemon 有一個檢查對外訊息的 critic，它不載入 `AGENTS.md`，所以不會用這些規則擋草稿。Leo 在 2026-11-11 決定先不加。
 - 英文信要怎麼稱呼昊哥，沒有 Leo 親手寫的例子。2026-10-29 那封的「Hi Wang,」是 agent 起草的。
 - 「JJ」這個叫法的依據比較少，Leo 在 Telegram 說過兩次，Slack 只有一則。
 - 這次比較沒有量英文。Leo 的英文信很短，開頭是「Hi {名字},」，結尾是「Thanks, Leo」。
+- 攔截層只在 `vibrant-america-auto` 有。其他 instance 給 Leo 看的輸出還是只靠 `AGENTS.md` 的常駐規則。
+- 基準凍結在 2026-11-11 那一次量測。要重量的話，Leo 這一側的語料在公司那台 Mac
+  （`~/.local/share/vibrant-america-auto/state.db` 的 `hitl_log`），這台機器上那個目錄是空的，所以
+  排在這台的重量工作會安靜地什麼都不做。本機可用的替代語料是
+  `general-personal-agent/logs/feedback-signals.md`，裡面 `**Signal:**` 引的是 Leo 的原話。重量之前
+  要先排除 agent 起草、Leo 原樣送出的訊息，否則是拿 agent 量 agent（見本檔 2. 的第三個限制）。

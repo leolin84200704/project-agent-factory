@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Weekly read-only bloat report across the agent fleet.
+"""Weekly read-only health report across the agent fleet.
 
 This measures and reports. It never deletes, never edits, and never opens a PR. A
 recurring job whose purpose is deletion creates pressure to find something to delete,
@@ -11,6 +11,17 @@ What it flags per repository:
   - a large always-loaded set with no ceiling declared at all
   - local branches already merged into the default branch and never pruned
   - extra git worktrees left behind
+  - a consolidation pipeline that has stopped producing dream logs
+  - a local checkout far behind its remote, or carrying many uncommitted changes
+  - lesson pull requests queued against a factory repository and never consumed
+
+Everything that can be is measured against `origin/<default-branch>` after an explicit
+fetch. A survey of local working trees reports the state of the clone rather than the
+state of the fleet: this job once reported an agent as four weeks stale when its remote
+carried a dream log from three days earlier and the local checkout was 1,292 commits
+behind. Where a repository gitignores the evidence a check needs, the row says `unknown`
+and never `clean`, because a survey that reads absence of evidence as health inverts its
+own purpose.
 
 `mind-state` is excluded unconditionally. Its contents are off limits to every other
 agent, and that includes a size survey.
@@ -19,13 +30,16 @@ Usage:
   python3 fleet-bloat-report.py                      # markdown to stdout
   python3 fleet-bloat-report.py --json
   python3 fleet-bloat-report.py --notify             # Telegram, only if something is flagged
+  python3 fleet-bloat-report.py --no-fetch           # skip network, mark remote reads unknown
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.parse
@@ -54,6 +68,27 @@ NEAR_CEILING = 0.90
 
 STALE_BRANCH_ALERT = 3
 
+# A dream that runs every N hours is not late until it has missed two full runs, and never
+# before three nights have passed. The floor matters because a 72-hour cadence multiplied
+# naively waits over a week, which is too slow for a deadline-carrying agent.
+DEFAULT_DREAM_CADENCE_HOURS = 24
+DREAM_STALE_FLOOR_HOURS = 72
+
+# A checkout this far behind is no longer a copy of the thing being surveyed, so every
+# other measurement taken from its working tree is suspect.
+CLONE_BEHIND_ALERT = 50
+CLONE_DIRTY_ALERT = 25
+
+# Two Sunday consolidation opportunities, plus a week for the consolidation itself to land.
+LESSON_PR_AGE_ALERT_DAYS = 21
+LESSON_PR_COUNT_ALERT = 10
+
+# A run that surveys almost nothing has usually found the wrong root or lost `git`, and it
+# would otherwise report a clean fleet. Below this the run fails instead.
+MIN_SURVEYED_REPOS = 3
+
+HEARTBEAT = Path.home() / ".local" / "state" / "paf" / "fleet-health-heartbeat.json"
+
 # Files that make up the always-loaded set when a repo has not declared its own. Kept
 # deliberately generous: an over-estimate prompts a declaration, which is the goal.
 HEURISTIC_BOOTSTRAP = (
@@ -78,6 +113,145 @@ def git(repo: Path, *args: str) -> str:
     return proc.stdout if proc.returncode == 0 else ""
 
 
+def git_ok(repo: Path, *args: str) -> tuple[bool, str]:
+    """Like `git`, but says whether the command succeeded.
+
+    The plain helper collapses "the command failed" into "the output was empty", which is
+    the shape that turns a broken run into a clean-looking report. Checks whose answer
+    depends on telling those two apart use this one.
+    """
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True
+    )
+    return proc.returncode == 0, proc.stdout
+
+
+def fetch_origin(repo: Path, branch: str) -> bool:
+    if not git(repo, "remote").strip():
+        return False
+    ok, _ = git_ok(repo, "fetch", "--quiet", "origin", branch)
+    return ok
+
+
+def declared_dream_cadence(repo: Path) -> int | None:
+    """Hours between consolidation runs, as the repository declares them.
+
+    The cadence currently lives in bash inside each `run-dream.sh`, where no other process
+    can read it, so most repositories return None and are measured against the default.
+    """
+    instance = repo / ".agent-factory" / "instance.json"
+    if not instance.is_file():
+        return None
+    try:
+        data = json.loads(instance.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+    dream = data.get("dream")
+    if not isinstance(dream, dict):
+        return None
+    hours = dream.get("cadence_hours")
+    if isinstance(hours, int) and not isinstance(hours, bool) and hours > 0:
+        return hours
+    return None
+
+
+def dream_state(repo: Path, branch: str, remote_ok: bool) -> dict:
+    """Days since the newest dream log, and how much of that this host can actually see.
+
+    Visibility is part of the answer. Several repositories gitignore `logs/`, so their dream
+    history exists only on the machine that produced it and a survey from anywhere else can
+    say nothing about them.
+    """
+    runs_dream = (repo / "scripts" / "run-dream.sh").is_file()
+    if not runs_dream:
+        return {"runs_dream": False, "visibility": "n/a", "days": None, "cadence": None}
+
+    cadence = declared_dream_cadence(repo) or DEFAULT_DREAM_CADENCE_HOURS
+    newest: date | None = None
+    visibility = "unknown"
+
+    if remote_ok:
+        ok, listing = git_ok(repo, "ls-tree", "-r", "--name-only", f"origin/{branch}", "logs/")
+        if ok:
+            dates = sorted(
+                m.group(1)
+                for line in listing.splitlines()
+                if (m := re.search(r"logs/dream-(\d{4}-\d{2}-\d{2})", line))
+            )
+            if dates:
+                newest = date.fromisoformat(dates[-1])
+                visibility = "remote"
+
+    if newest is None:
+        local = sorted((repo / "logs").glob("dream-*")) if (repo / "logs").is_dir() else []
+        local_dates = sorted(
+            m.group(1) for p in local if (m := re.search(r"dream-(\d{4}-\d{2}-\d{2})", p.name))
+        )
+        if local_dates:
+            newest = date.fromisoformat(local_dates[-1])
+            # Present only on disk means this is the producing host, or a copy of it. Either
+            # way the number cannot be confirmed from anywhere else.
+            visibility = "local-only"
+
+    days = (date.today() - newest).days if newest else None
+    return {
+        "runs_dream": True,
+        "visibility": visibility,
+        "days": days,
+        "cadence": cadence,
+        "declared_cadence": declared_dream_cadence(repo) is not None,
+    }
+
+
+def clone_divergence(repo: Path, branch: str, remote_ok: bool) -> dict:
+    dirty = len([line for line in git(repo, "status", "--porcelain").splitlines() if line])
+    behind: int | None = None
+    if remote_ok:
+        ok, counts = git_ok(
+            repo, "rev-list", "--count", f"HEAD..origin/{branch}"
+        )
+        if ok and counts.strip().isdigit():
+            behind = int(counts.strip())
+    return {"behind": behind, "dirty": dirty}
+
+
+def is_factory(repo: Path) -> bool:
+    manifest = repo / ".agent-factory" / "manifest.json"
+    if not manifest.is_file():
+        return False
+    try:
+        return "factory" in json.loads(manifest.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return False
+
+
+def lesson_backlog(repo: Path) -> dict:
+    """Open `lesson/*` pull requests queued against a factory repository.
+
+    Producers emit these continuously; a consumer runs weekly. The depth and the age of the
+    oldest are the two numbers that say whether the consumer is keeping up, and they used to
+    be visible to nobody.
+    """
+    proc = subprocess.run(
+        ["gh", "pr", "list", "--state", "open", "--limit", "200",
+         "--json", "number,headRefName,createdAt"],
+        cwd=repo, capture_output=True, text=True,
+    )
+    if proc.returncode != 0:
+        return {"reachable": False, "count": None, "oldest_days": None}
+    try:
+        prs = json.loads(proc.stdout or "[]")
+    except json.JSONDecodeError:
+        return {"reachable": False, "count": None, "oldest_days": None}
+    lessons = [p for p in prs if str(p.get("headRefName", "")).startswith("lesson/")]
+    oldest = None
+    for pr in lessons:
+        created = date.fromisoformat(str(pr["createdAt"])[:10])
+        age = (date.today() - created).days
+        oldest = age if oldest is None else max(oldest, age)
+    return {"reachable": True, "count": len(lessons), "oldest_days": oldest}
+
+
 def default_branch(repo: Path, contract: dict) -> str:
     declared = contract.get("default_branch")
     if declared:
@@ -88,7 +262,7 @@ def default_branch(repo: Path, contract: dict) -> str:
     return "main"
 
 
-def survey(repo: Path) -> dict:
+def survey(repo: Path, fetch: bool = True) -> dict:
     contract_path = repo / ".agent-verify.json"
     contract: dict = {}
     if contract_path.is_file():
@@ -119,6 +293,10 @@ def survey(repo: Path) -> dict:
     gated = any("bootstrap_budget" in str(cmd) for cmd in lint)
 
     branch = default_branch(repo, contract)
+    remote_ok = fetch_origin(repo, branch) if fetch else False
+    dream = dream_state(repo, branch, remote_ok)
+    clone = clone_divergence(repo, branch, remote_ok)
+    lessons = lesson_backlog(repo) if is_factory(repo) else None
     # for-each-ref returns bare ref names. Parsing `git branch --merged` instead would
     # miscount two standard outputs: a branch checked out in a linked worktree is prefixed
     # `+ `, and a detached HEAD prints `* (HEAD detached at <sha>)`. Both survive a
@@ -158,6 +336,37 @@ def survey(repo: Path) -> dict:
     if worktrees:
         flags.append(f"{worktrees} extra git worktree(s) left behind")
 
+    if dream["runs_dream"]:
+        limit = max(2 * dream["cadence"] + 12, DREAM_STALE_FLOOR_HOURS) / 24
+        if dream["days"] is None:
+            flags.append("runs a dream pipeline and no dream log is visible from this host")
+        elif dream["days"] > limit:
+            seen = "on its remote" if dream["visibility"] == "remote" else "on this host only"
+            flags.append(
+                f"last dream log is {dream['days']} days old ({seen}), "
+                f"past the {limit:.1f}-day limit for its {dream['cadence']}h cadence"
+            )
+
+    if clone["behind"] is not None and clone["behind"] > CLONE_BEHIND_ALERT:
+        flags.append(
+            f"local checkout is {clone['behind']:,} commits behind origin/{branch}, "
+            "so anything measured from its working tree is unreliable"
+        )
+    if clone["dirty"] > CLONE_DIRTY_ALERT:
+        flags.append(f"{clone['dirty']} uncommitted changes in the working tree")
+
+    if lessons is not None:
+        if not lessons["reachable"]:
+            flags.append("factory repository whose pull requests could not be read")
+        elif lessons["count"] and (
+            lessons["count"] > LESSON_PR_COUNT_ALERT
+            or (lessons["oldest_days"] or 0) > LESSON_PR_AGE_ALERT_DAYS
+        ):
+            flags.append(
+                f"{lessons['count']} lesson pull requests waiting, oldest "
+                f"{lessons['oldest_days']} days — the consolidator is not keeping up"
+            )
+
     return {
         "repo": repo.name,
         "bootstrap_bytes": total,
@@ -167,6 +376,10 @@ def survey(repo: Path) -> dict:
         "tracked_files": tracked,
         "merged_branches": len(merged),
         "worktrees": worktrees,
+        "remote_read": remote_ok,
+        "dream": dream,
+        "clone": clone,
+        "lessons": lessons,
         "flags": flags,
     }
 
@@ -186,34 +399,56 @@ def is_repository_root(child: Path) -> bool:
     return bool(toplevel) and Path(toplevel).resolve() == child.resolve()
 
 
-def collect(root: Path) -> list[dict]:
+def collect(root: Path, fetch: bool = True) -> list[dict]:
     rows = []
     for child in sorted(root.iterdir()):
         if not child.is_dir() or child.name.lower() in HARD_EXCLUDE:
             continue
         if not is_repository_root(child):
             continue
-        rows.append(survey(child))
+        rows.append(survey(child, fetch=fetch))
     return rows
+
+
+def dream_cell(row: dict) -> str:
+    dream = row["dream"]
+    if not dream["runs_dream"]:
+        return "-"
+    if dream["days"] is None:
+        return "unknown"
+    suffix = "" if dream["visibility"] == "remote" else " (local)"
+    return f"{dream['days']}d{suffix}"
 
 
 def render(rows: list[dict]) -> str:
     flagged = [r for r in rows if r["flags"]]
+    unreadable = [r for r in rows if not r["remote_read"]]
     lines = [
-        f"# Fleet bloat report — {date.today().isoformat()}",
+        f"# Fleet health report — {date.today().isoformat()}",
         "",
         f"{len(rows)} repositories surveyed, {len(flagged)} flagged. "
         "`mind-state` is excluded by its hard boundary.",
         "",
-        "| repo | session-start | ceiling | gated | tracked | merged branches |",
-        "|---|---|---|---|---|---|",
+        "| repo | session-start | ceiling | gated | tracked | merged branches | last dream | behind |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for r in sorted(rows, key=lambda x: -x["bootstrap_bytes"]):
         ceiling = f"{r['ceiling_bytes']:,}" if r["ceiling_bytes"] else "none"
+        behind = "?" if r["clone"]["behind"] is None else f"{r['clone']['behind']:,}"
         lines.append(
             f"| `{r['repo']}` | {r['bootstrap_bytes']:,} B | {ceiling} | "
-            f"{'yes' if r['gated'] else 'no'} | {r['tracked_files']} | {r['merged_branches']} |"
+            f"{'yes' if r['gated'] else 'no'} | {r['tracked_files']} | {r['merged_branches']} | "
+            f"{dream_cell(r)} | {behind} |"
         )
+
+    if unreadable:
+        lines += [
+            "",
+            f"{len(unreadable)} repositories could not be read from their remote, so their "
+            "dream recency and divergence columns describe this machine only: "
+            + ", ".join(f"`{r['repo']}`" for r in unreadable)
+            + ".",
+        ]
 
     if flagged:
         lines += ["", "## Flagged", ""]
@@ -266,7 +501,7 @@ def notify(rows: list[dict], env_file: Path | None, api_base: str) -> int:
         print("notify: skipped (no credentials)")
         return 0
 
-    body = [f"Fleet bloat report {date.today().isoformat()} — {len(flagged)} flagged"]
+    body = [f"Fleet health report {date.today().isoformat()} — {len(flagged)} flagged"]
     for r in flagged:
         body.append(f"\n{r['repo']}:")
         for flag in r["flags"]:
@@ -287,6 +522,26 @@ def notify(rows: list[dict], env_file: Path | None, api_base: str) -> int:
     return 0
 
 
+def write_heartbeat(path: str, **fields: object) -> None:
+    """Record that this run happened, for a witness outside launchd and Telegram.
+
+    When the job dies on a machine that woke with no network, nothing reports it: the push
+    is best effort and the logs are only read when someone suspects a problem. An
+    interactive session reading this file's age is the one observer independent of both.
+    """
+    target = Path(path).expanduser()
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(
+                {"ran_at": dt.datetime.now(dt.timezone.utc).isoformat(), **fields}, indent=2
+            ),
+            encoding="utf-8",
+        )
+    except OSError as exc:  # noqa: BLE001 - the report is the product; the heartbeat is not
+        print(f"heartbeat: could not write {target} ({exc})")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -303,6 +558,22 @@ def main() -> int:
     )
     parser.add_argument("--api-base", default=TELEGRAM_API_BASE, help=argparse.SUPPRESS)
     parser.add_argument("--out", help="also write the markdown report to this path")
+    parser.add_argument(
+        "--no-fetch",
+        action="store_true",
+        help="skip the per-repository fetch; remote-derived columns then read unknown",
+    )
+    parser.add_argument(
+        "--heartbeat",
+        default=str(HEARTBEAT),
+        help="state file an interactive session reads to notice this job stopped running",
+    )
+    parser.add_argument(
+        "--min-repos",
+        type=int,
+        default=MIN_SURVEYED_REPOS,
+        help="fail rather than report a clean fleet when fewer than this were surveyed",
+    )
     args = parser.parse_args()
 
     root = Path(args.root).expanduser()
@@ -317,9 +588,19 @@ def main() -> int:
         print(f"FAIL: {root} is not a directory")
         return 1
 
-    rows = collect(root)
+    rows = collect(root, fetch=not args.no_fetch)
     if not rows:
         print(f"FAIL: no git repositories found under {root}")
+        return 1
+
+    # A run that surveyed two repositories has usually lost `git` or been pointed at the
+    # wrong root, and its empty flag list would otherwise read as a healthy week.
+    if len(rows) < args.min_repos:
+        print(
+            f"FAIL: surveyed only {len(rows)} repositories under {root}, "
+            f"expected at least {args.min_repos}"
+        )
+        write_heartbeat(args.heartbeat, repos_checked=len(rows), vacuous=True)
         return 1
 
     if args.as_json:
@@ -330,8 +611,19 @@ def main() -> int:
         if args.out:
             Path(args.out).write_text(report, encoding="utf-8")
 
+    pushed: bool | None = None
     if args.notify:
-        return notify(rows, env_file, args.api_base)
+        notify(rows, env_file, args.api_base)
+        pushed = os.environ.get("TELEGRAM_BOT_TOKEN") is not None
+
+    write_heartbeat(
+        args.heartbeat,
+        repos_checked=len(rows),
+        flagged=len([r for r in rows if r["flags"]]),
+        remote_unreadable=[r["repo"] for r in rows if not r["remote_read"]],
+        notify_ok=pushed,
+        vacuous=False,
+    )
     return 0
 
 
