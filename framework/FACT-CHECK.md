@@ -127,12 +127,17 @@ claims 檔列出這段文字或這次寫入依賴的每一個事實。腳本自�
 對外送出的工具和 DB 寫入，要找到一張通過、120 分鐘內、`target` 字串出現在這次工具呼叫裡的收據。
 - `PAF_FACTCHECK_MODE=warn`（預設）：沒有收據時暫停一次，同一個呼叫重跑就放行，記為 override。
 - `PAF_FACTCHECK_MODE=block`：沒有收據就擋下。
+  - block 模式下有一個例外：Bash 指令是把 heredoc 餵給直譯器（python、node、sqlite3……），而且 heredoc 內文出現寫入動詞時，這是文字比對，不是解析過的 SQL，所以這一支維持 warn 的行為（暫停一次，重跑放行）。設 `PAF_FACTCHECK_HEREDOC_MODE=block` 可以連這一支也擋下。對外工具、MCP 的 SQL、`psql`／`mysql` 指令不受這個例外影響。
 - `PAF_FACTCHECK_REQUIRE_DUAL=1`：只接受雙模型驗證通過、驗證模型和作者不同家族、HMAC 正確的收據，而且預設對外文字要求至少 `standard` 級、DB 寫入要求 `high` 級。也可單獨設定 `PAF_FACTCHECK_MIN_TIER_OUTBOUND` 或 `PAF_FACTCHECK_MIN_TIER_DB`（設成 `standard` 或 `high` 時同樣要求簽章過的雙模型收據；無效的值一律 fail-closed 擋下）。
 - 每一次判定都寫進 `~/.cache/paf/factcheck/hook-log.jsonl`，包括這張收據是 dual 還是 single、對應的 `tier`（若收據因等級不足被拒也會記下該收據的 `tier`）以及 `required_tier`。
 
 ### 升級條件（照 ENFORCEMENT-LADDER）
 warn 模式先跑兩週。之後看 hook-log：pass、paused、override 各幾次，override 裡有幾次事後證明真的沒有需要查的事實。
 誤攔少，就把預設改成 block；誤攔多，就先修 hook 的判斷範圍。這個決定和數字一起寫回這一節。
+
+**2026-12-14 的決定（Leo）**：`vibrant-america-working-agent` 這個 instance 改成 block，設在它的 `.claude/settings.json`；hook 的預設值維持 warn，其他 instance 不受影響。
+- 數字（2026-12-01 到 2026-12-14，該機器的 hook-log）：paused 135 次，override 46 次，pass 137 次。46 次 override 全部是對外文字，其中 2026-12-10 一封寫錯 API key 建立者的信件草稿就是這樣放行的。
+- 誤攔：2026-12-14 一天內，heredoc 文字比對那一支有四次把沒有寫任何資料庫的指令判成 DB 寫入（寫測試檔、查 scratch 的 SQLite 複本）。所以同一天加了上面的例外，這一支在 block 模式下維持 warn。
 
 ## 和其他規則的關係
 - 和 Lauren Tan 的 pstack verification 相同的地方：查真的產物而不是代理指標、判斷的人不是寫的人、`/arena` 用不同廠商的評審、反例要能重現、檢查要先看過它失敗。這份文件多做的三件事：事實陳述也要查（她主要查程式碼）、驗證先盲測（她的 `/interrogate` 會把作者意圖交給審查方）、資料系統裡要明確指出哪個來源才是 ground truth（她的環境裡跑著的 app 就是唯一的來源）。

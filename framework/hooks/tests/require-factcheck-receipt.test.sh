@@ -132,6 +132,24 @@ printf '%s' "$P" | PAF_FACTCHECK_MODE=warn "$HOOK" >/dev/null 2>&1; a=$?
 printf '%s' "$P" | PAF_FACTCHECK_MODE=warn "$HOOK" >/dev/null 2>&1; b=$?
 if [ "$a" = 2 ] && [ "$b" = 0 ]; then echo "[ok  ] first=2 second=0"; else echo "[FAIL] first=$a second=$b"; fails=$((fails+1)); fi
 
+twice() {  # twice <want_first> <want_second> <label> <payload-json> [env assignments...]
+  local w1="$1" w2="$2" label="$3" p="$4" a b; shift 4
+  printf '%s' "$p" | env PAF_FACTCHECK_MODE=block "$@" "$HOOK" >/dev/null 2>&1; a=$?
+  printf '%s' "$p" | env PAF_FACTCHECK_MODE=block "$@" "$HOOK" >/dev/null 2>&1; b=$?
+  if [ "$a" = "$w1" ] && [ "$b" = "$w2" ]; then echo "[ok  ] $label first=$a second=$b"; else echo "[FAIL] $label first=$a second=$b"; fails=$((fails+1)); fi
+}
+echo "--- block mode: an interpreter heredoc is a text match and keeps the warn behaviour ---"
+twice 2 0 'python heredoc pauses once' \
+  "$(jq -cn '{session_id:"h1", tool_name:"Bash", tool_input:{command:"python3 - <<PY\ncur.execute(\"UPDATE t SET a=1 WHERE id=2\")\nPY"}}')"
+twice 2 2 'python heredoc with HEREDOC_MODE=block' \
+  "$(jq -cn '{session_id:"h2", tool_name:"Bash", tool_input:{command:"python3 - <<PY\ncur.execute(\"UPDATE t SET a=1 WHERE id=3\")\nPY"}}')" PAF_FACTCHECK_HEREDOC_MODE=block
+twice 2 2 'outbound stays blocked' \
+  "$(jq -cn --arg t "$SLACK" '{session_id:"h3", tool_name:$t, tool_input:{channel_id:"C66",message:"x"}}')"
+twice 2 2 'MCP SQL write stays blocked' \
+  "$(jq -cn '{session_id:"h4", tool_name:"mcp__vibrant__mysql_query", tool_input:{query:"UPDATE t SET a=1 WHERE id=9"}}')"
+twice 2 2 'mysql client write stays blocked' \
+  "$(jq -cn '{session_id:"h5", tool_name:"Bash", tool_input:{command:"cat <<SQL | mysql -h h\nDELETE FROM t WHERE id=1\nSQL"}}')"
+
 echo "--- decisions are logged ---"
 for d in pass paused override blocked; do
   if grep -q "\"decision\":\"$d\"" "$PAF_FACTCHECK_DIR/hook-log.jsonl"; then echo "[ok  ] logged $d"; else echo "[FAIL] no $d in log"; fails=$((fails+1)); fi

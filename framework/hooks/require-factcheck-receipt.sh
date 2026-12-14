@@ -75,9 +75,18 @@ case "$TOOL" in
       # A heredoc body only executes when it feeds an interpreter. `cat > notes.md <<EOF`
       # that merely names a write verb is prose (first live false positive, 2026-11-18).
       KIND="db-write"
+      TEXT_MATCH=1
     fi ;;
 esac
 [ -z "$KIND" ] && exit 0
+
+# A write verb found in a heredoc that feeds an interpreter is a text match, not a parsed statement: a
+# test file being written or a query against a scratch SQLite copy looks the same as a prod write. In
+# block mode that would stop the work with no way on, so this one branch keeps the warn behaviour unless
+# PAF_FACTCHECK_HEREDOC_MODE=block. Outbound tools, MCP SQL and the psql / mysql clients are not affected.
+if [ "$MODE" = "block" ] && [ "${TEXT_MATCH:-0}" = "1" ]; then
+  MODE="${PAF_FACTCHECK_HEREDOC_MODE:-warn}"
+fi
 
 DIR="${PAF_FACTCHECK_DIR:-$HOME/.cache/paf/factcheck}"
 MAX_AGE="${PAF_FACTCHECK_MAX_AGE_MIN:-120}"
