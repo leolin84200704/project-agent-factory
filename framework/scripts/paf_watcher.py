@@ -1254,6 +1254,7 @@ def run_agy_review(
     key_file: Path | None = None,
     _denied_retry: bool = True,
 ) -> dict[str, Any]:
+    started_at = time.monotonic()
     exec_agy = _ensure_executable_binary(agy_bin, "agy")
     pre_ids = _snapshot_agy_brain_ids() if not resume_session_id else set()
     agy_nonce = f"paf-agy-nonce-{uuid.uuid4()}" if not resume_session_id else ""
@@ -1317,16 +1318,26 @@ def run_agy_review(
         denied = sorted({
             f"{d.get('action')}:{d.get('display_name')}" for d in (envelope.get("denied_actions") or []) if isinstance(d, dict)
         })
-        if denied and _denied_retry and session_id:
+        retry_budget = int(timeout_sec - (time.monotonic() - started_at))
+        if denied and _denied_retry and session_id and retry_budget >= 10:
             # The turn ended empty because agy asked for something its sandbox refuses, most often a file
             # outside the worktree that the diff refers to. It is told so once, in the same conversation, and
-            # reviews from what it can read. A second empty answer fails as before.
-            retried = run_agy_review(
-                agy_bin=agy_bin, worktree=worktree, prompt=AGY_DENIED_RETRY_PROMPT.format(denied=", ".join(denied)),
-                model=model, effort=effort, resume_session_id=session_id, timeout_sec=timeout_sec, key_file=key_file,
-                _denied_retry=False,
-            )
-            if not resume_session_id and reported_sid and reported_sid not in pre_ids:
+            # reviews from what it can read. A second empty answer fails as before. The retry only gets the
+            # time left, so one call never outlives its own timeout.
+            created_here = bool(not resume_session_id and reported_sid and reported_sid not in pre_ids)
+            try:
+                retried = run_agy_review(
+                    agy_bin=agy_bin, worktree=worktree, prompt=AGY_DENIED_RETRY_PROMPT.format(denied=", ".join(denied)),
+                    model=model, effort=effort, resume_session_id=session_id, timeout_sec=retry_budget,
+                    key_file=key_file, _denied_retry=False,
+                )
+            except BaseException as exc:
+                # The retry runs as a resumed call, which cannot tell that this conversation was created by
+                # this call. The caller needs the id to clean the conversation up.
+                if created_here and not getattr(exc, "spawned_session_id", ""):
+                    exc.spawned_session_id = reported_sid  # type: ignore[attr-defined]
+                raise
+            if created_here:
                 retried["session_created"] = True
             return retried
         err_empty = RuntimeError(

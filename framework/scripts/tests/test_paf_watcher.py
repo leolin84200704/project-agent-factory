@@ -1917,21 +1917,28 @@ print(json.dumps({{"status": "DONE", "conversation_id": "", "structured_output":
     # 13. A reviewer whose tool call was denied returns an empty response: that is reported with the denied
     #     calls named, not as a JSON parse error (2026-11-16: agy without allow rules on the work Mac).
     deny_bin = _mkdtemp("paf-agy-denied-") / "agy"
+    deny_calls = deny_bin.parent / "calls.txt"
     deny_bin.write_text(
         "#!/usr/bin/env python3\n"
         "import json\n"
+        f"open({str(deny_calls)!r}, 'a').write('x\\n')\n"
         "print(json.dumps({'conversation_id': 'agy-conv-denied', 'status': 'SUCCESS', 'response': '',\n"
         "                  'denied_actions': [{'action': 'command', 'display_name': 'Bash'}]}))\n",
         encoding="utf-8",
     )
     deny_bin.chmod(0o755)
     denied_msg = ""
+    denied_spawned = None
     try:
         paf_watcher.run_agy_review(agy_bin=str(deny_bin), worktree=_mkdtemp("paf-agy-denied-wt-"), prompt="review", timeout_sec=30)
     except RuntimeError as exc:
         denied_msg = str(exc)
-    if "empty review" not in denied_msg or "command:Bash" not in denied_msg:
-        print(f"FAIL empty agy review is reported with its denied tool calls: got {denied_msg!r}")
+        denied_spawned = getattr(exc, "spawned_session_id", None)
+    deny_call_count = len(deny_calls.read_text().splitlines()) if deny_calls.exists() else 0
+    if ("empty review" not in denied_msg or "command:Bash" not in denied_msg
+            or denied_spawned != "agy-conv-denied" or deny_call_count != 2):
+        print(f"FAIL empty agy review is reported with its denied tool calls: got {denied_msg!r} "
+              f"spawned={denied_spawned!r} calls={deny_call_count}")
         failures += 1
     else:
         print("PASS 13 empty agy review names the denied tool calls instead of a JSON parse error")
@@ -1959,16 +1966,28 @@ print(json.dumps({{"status": "DONE", "conversation_id": "", "structured_output":
     retry_res: dict = {}
     retry_err = ""
     try:
-        retry_res = paf_watcher.run_agy_review(agy_bin=str(retry_bin), worktree=_mkdtemp("paf-agy-retry-wt-"), prompt="review", timeout_sec=30)
+        retry_res = paf_watcher.run_agy_review(
+            agy_bin=str(retry_bin), worktree=_mkdtemp("paf-agy-retry-wt-"), prompt="review", timeout_sec=30,
+            model="retry-model", effort="high", key_file=key_link,
+        )
     except Exception as exc:  # noqa: BLE001
         retry_err = repr(exc)
     retry_calls = [json.loads(line) for line in retry_args.read_text().splitlines()] if retry_args.exists() else []
-    second_prompt = next((a for a in (retry_calls[1] if len(retry_calls) > 1 else []) if a.startswith("-p=")), "")
+    second_args = retry_calls[1] if len(retry_calls) > 1 else []
+    second_prompt = next((a for a in second_args if a.startswith("-p=")), "")
+    retry_forwarded = (
+        "--model" in second_args and second_args[second_args.index("--model") + 1] == "retry-model"
+        and "--effort" in second_args and second_args[second_args.index("--effort") + 1] == "high"
+        and _agy_settings_only_deny_key(second_args, key_link)
+    )
     if (retry_err or retry_res.get("verdict") != "approve" or len(retry_calls) != 2
-            or "agy-conv-retry" not in (retry_calls[1] if len(retry_calls) > 1 else [])
+            or "agy-conv-retry" not in second_args
+            or retry_res.get("session_created") is not True
+            or not retry_forwarded
             or "read_file:ReadFile" not in second_prompt or "only inside this workspace" not in second_prompt):
         print(f"FAIL 13b denied agy review is retried once in the same conversation: err={retry_err} "
-              f"verdict={retry_res.get('verdict')!r} calls={len(retry_calls)} prompt={second_prompt[:120]!r}")
+              f"verdict={retry_res.get('verdict')!r} calls={len(retry_calls)} created={retry_res.get('session_created')!r} "
+              f"forwarded={retry_forwarded} prompt={second_prompt[:120]!r}")
         failures += 1
     else:
         print("PASS 13b a denied agy tool call is answered once in the same conversation and the second answer is the review")
