@@ -132,6 +132,7 @@ Factory clone 位置依機器而異，**依序探測**：`~/src/project-agent-fa
 - 動 DB / 部署 / prod 相關工作 → 先讀 `framework/ENGINEERING-LESSONS.md`（歷史事故蒸餾的通用紀律）
 - 讓既有服務變快 / 拿掉一層 / 退役舊路由 → `framework/OPTIMIZATION.md`（phase 順序與判準）
 - 建立新產品 repo 或將既有 repo 瘦身改造為 High-Trust Environment 時，先讀 `framework/HIGH-TRUST-REPO.md`
+- 想知道 dream／蒸餾／瘦身整套怎麼運作，或兩個工廠差在哪 → `framework/SELF-IMPROVEMENT.md`
 - 查詢 Gemini 4 與 Claude 5 評分、耗時與四角色自動選模規則 → `framework/MODEL-BENCHMARK.md`（CLI：`paf select-model`）
 - 替 Leo 起草文字、或 Leo 說文字「不像人話」→ `framework/WRITING-VOICE.md`（agent 與 Leo 文字的實測比較、例句）
 - 開 PR、merge、處理共識衝突或 guarded 倉庫的合併 → 先讀 `framework/CONSENSUS-MERGE.md`
