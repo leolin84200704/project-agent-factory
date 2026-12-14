@@ -1936,6 +1936,43 @@ print(json.dumps({{"status": "DONE", "conversation_id": "", "structured_output":
     else:
         print("PASS 13 empty agy review names the denied tool calls instead of a JSON parse error")
 
+    # 13b. A denied tool call is answered once in the same conversation: the reviewer is told what it cannot
+    #      do and its second answer is the review (2026-12-14: three runs on one PR ended empty because the
+    #      reviewer tried to read a hook file outside the worktree).
+    retry_bin = _mkdtemp("paf-agy-retry-") / "agy"
+    retry_args = retry_bin.parent / "args.jsonl"
+    retry_bin.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        f"open({str(retry_args)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "if '--conversation' not in sys.argv:\n"
+        "    print(json.dumps({'conversation_id': 'agy-conv-retry', 'status': 'SUCCESS', 'response': '',\n"
+        "                      'denied_actions': [{'action': 'read_file', 'display_name': 'ReadFile'}]}))\n"
+        "else:\n"
+        "    out = {'verdict': 'approve', 'blocking_count': 0, 'needs_human_decision': False,\n"
+        "           'test_source_is_ground_truth': True, 'tests_prove_change': True, 'test_counterexamples': [],\n"
+        "           'prose': 'Reviewed from the workspace; the hook file outside it was not verified.'}\n"
+        "    print(json.dumps({'conversation_id': 'agy-conv-retry', 'status': 'DONE', 'structured_output': out}))\n",
+        encoding="utf-8",
+    )
+    retry_bin.chmod(0o755)
+    retry_res: dict = {}
+    retry_err = ""
+    try:
+        retry_res = paf_watcher.run_agy_review(agy_bin=str(retry_bin), worktree=_mkdtemp("paf-agy-retry-wt-"), prompt="review", timeout_sec=30)
+    except Exception as exc:  # noqa: BLE001
+        retry_err = repr(exc)
+    retry_calls = [json.loads(line) for line in retry_args.read_text().splitlines()] if retry_args.exists() else []
+    second_prompt = next((a for a in (retry_calls[1] if len(retry_calls) > 1 else []) if a.startswith("-p=")), "")
+    if (retry_err or retry_res.get("verdict") != "approve" or len(retry_calls) != 2
+            or "agy-conv-retry" not in (retry_calls[1] if len(retry_calls) > 1 else [])
+            or "read_file:ReadFile" not in second_prompt or "only inside this workspace" not in second_prompt):
+        print(f"FAIL 13b denied agy review is retried once in the same conversation: err={retry_err} "
+              f"verdict={retry_res.get('verdict')!r} calls={len(retry_calls)} prompt={second_prompt[:120]!r}")
+        failures += 1
+    else:
+        print("PASS 13b a denied agy tool call is answered once in the same conversation and the second answer is the review")
+
     # 14. Structured review verification gate enforces required fields, flips approve -> request_changes on
     #     mock-only source, unproven change, or blocking counterexample, and scans counterexamples for secrets.
     s14_ok = True
