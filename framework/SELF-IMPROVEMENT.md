@@ -2,7 +2,7 @@
 
 > 這份文件回答三件事。每個 agent 每天晚上在做什麼；一條教訓怎麼從一次 session 走到正典規則；
 > `project-agent-factory` 和 `personal-agent-factory` 為什麼是兩個 repo、各自負責什麼。
-> 要改 dream 流程本身，讀 `scripts/dream.md`；要改教訓怎麼回流，讀兩個 repo 各自的
+> 要改 dream 流程本身，讀 `framework/scripts/dream.md`；要改教訓怎麼回流，讀兩個 repo 各自的
 > `CONTRIBUTING.md`。這份只講整體怎麼運作、以及為什麼這樣設計。
 
 ## 一、一句話的全貌
@@ -16,7 +16,7 @@
                           │
 夜間   dream ────────────┤ 把 journal 蒸餾進 LTM、合併重複、重算分數、封存、遺忘
                           │
-                          └─→ 可泛化的教訓 ──→ 工廠（兩條 lane，見第四節）
+                          └─→ 可泛化的教訓 ──→ 工廠（兩條 lane，見第二節）
                                                    │
 週日   整併器 ─────────────────────────────────────┘ 一次看完所有待處理教訓，指派編號，
                                                      開一個 PR 走雙模型共識自動合併
@@ -64,7 +64,7 @@ git 各自合併乾淨，互不干擾。這條 lane 已經合併 78 個 lesson P
 
 這條規則本身寫在 `PATTERNS.md` §43（有編號的共享型錄不能由平行作者各自追加）。
 
-## 三、三個節奏
+## 三、四個節奏
 
 | 節奏 | 誰跑 | 時間 | 做什麼 | 會不會改檔案 |
 |---|---|---|---|---|
@@ -78,7 +78,7 @@ git 各自合併乾淨，互不干擾。這條 lane 已經合併 78 個 lesson P
 
 ### 為什麼體檢報告不准改東西
 
-`fleet-bloat-report.py` 的 docstring 自己寫了原因：一個以刪除為目的的週期性工作，
+`framework/scripts/fleet-bloat-report.py` 的 docstring 自己寫了原因：一個以刪除為目的的週期性工作，
 會製造「這週總得刪點什麼」的壓力。而且不可逆的那一類是真實存在的——蒸餾過的 dream 報告和
 ingest 狀態只存在磁碟上，不在 git 裡。所以節奏負責**偵測**，瘦身維持成一個被審查過的變更。
 
@@ -87,7 +87,7 @@ ingest 狀態只存在磁碟上，不在 git 裡。所以節奏負責**偵測**�
 
 ## 四、Dream 的六個 phase
 
-樣板在 `scripts/dream.md`，每個 instance 複製後改參數。以下是流程和每一步存在的理由。
+樣板在 `framework/scripts/dream.md`，每個 instance 複製後改參數。以下是流程和每一步存在的理由。
 
 ### Phase 0 — 先對 ground truth 校正
 
@@ -114,8 +114,9 @@ STM 裡的 `status:` 落後現實。先跑 `reconcile-jira.py --apply`（或該 
 ### Phase 3 — 整併，九個操作
 
 1. **蒸餾 journal** — 把 `distilled: false` 的 journal 裡可泛化的洞見抽進 LTM，然後把
-   frontmatter 翻成 `true`。**這是 LTM 唯一的寫入路徑**，工作中的 session 不直接寫 LTM。
-   這一步裡面附帶判斷：這條教訓是不是跨 instance 通用？是的話走第四節的兩條 lane 之一送回工廠。
+   frontmatter 翻成 `true`。**只有 dream 會寫 LTM**，工作中的 session 一律不直接寫（`framework/RETRIEVAL.md`
+   的 write-back 表）。操作 2 和 6 也寫 LTM，一樣只在 dream 裡發生。
+   這一步裡面附帶判斷：這條教訓是不是跨 instance 通用？是的話走第二節的兩條 lane 之一送回工廠。
 2. **抽取** — `lasting_insight` 的 STM 把 Lessons Learned 抽進 LTM。先 grep 目標檔，別重複。
 3. **合併** — `overlap` 的檔案併成一個，保留所有獨有內容，刪掉多餘的。
 4. **更新** — 修正過期的相對日期和事實，更新 `updated:`。
@@ -136,7 +137,7 @@ ACE 2025 量到一份 18k token 的 playbook 在一次重寫之後剩下 122 tok
 
 ### Phase 4 — 重算分數、重建索引
 
-跑 `memory_scoring.py`。它做自動連結、重算分數、重建所有 `_index.md`。
+跑 `framework/scripts/memory_scoring.py`。它做自動連結、重算分數、重建所有 `_index.md`。
 這支是正典實作，`paf audit` 會檢查每個 instance 用的是 symlink、wrapper 還是漂移的副本。
 
 ### Phase 5 — 寫 dream log
@@ -146,46 +147,78 @@ ACE 2025 量到一份 18k token 的 playbook 在一次重寫之後剩下 122 tok
 
 ## 五、分數怎麼算，為什麼這樣算
 
-`memory_scoring.py` 的公式：
+`framework/scripts/memory_scoring.py` 有**兩套公式**，由各 instance 的 `.agent-factory/instance.json`
+`index_style` 決定。要調參數或 debug 分數之前先確認自己在哪一套，兩套的差別不只是係數。
+
+**`index_style: "code"`**（`industry-intel-code-agent`、`job-applier-code-agent`、
+`photo-farm-agent`、`vibrant-america-working-agent`）：
 
 ```
 score = (base_weight × recency × link_boost × urgency_boost) / 8.0
 
-recency       = exp(-天數 / 半衰期)     STM 半衰期 30 天、archive 180 天；LTM 固定 0.99
+base_weight   = frontmatter 的 base_weight 欄位，預設 0.9（不查 category 表）
+recency       = LTM 固定 0.99；其餘 exp(-天數 / 半衰期)，stm 30 天、archive 180 天
 link_boost    = 1 + 0.1 × min(被連入次數, 20)
 urgency_boost = 1 + 0.15 × (urgency - 1)      urgency 取 1 到 5
-base_weight   = 依 category，work 0.9、finance 0.8、health 0.7、personal 0.6…
 ```
 
-四個因子各自對應一個真實的判斷：
+**`index_style: "personal"`**（`general-personal-agent`、`investment-playbook`、`time-coach`）：
+
+```
+score = (base_weight × recency × link_boost) / 8.0
+
+base_weight = 依 category 查表，work 0.9、finance 0.8、health 0.7、education 0.7、
+              project 0.7、personal 0.6，查不到用 0.7
+recency     = exp(-天數 / 半衰期)，stm 30 天、ltm 180 天（LTM 也會衰減，沒有固定值）
+link_boost  = 同上
+沒有 urgency_boost
+```
+
+三個共用的因子，各自對應一個真實的判斷：
 
 - **recency 用指數衰減而不是線性**，因為記憶的價值掉得快、但不會掉到零。
-  LTM 固定 0.99 是因為蒸餾過的規則本來就不該因為放久了而變得不重要。
 - **link_boost** 讓被很多檔案引用的東西留下來。一個沒人連進去的檔案，通常也沒人會去讀。
-- **urgency_boost** 是手動的逃生口，給那種還沒被引用、但有硬期限的東西。
 - **除以 8.0** 只是把結果壓進 0 到 1 的可讀區間，沒有別的意義。
+
+兩套分歧的兩個地方值得知道原因：
+
+- **code 模式的 LTM 固定 0.99，personal 模式的 LTM 用 180 天半衰期。** code instance 的 LTM
+  是蒸餾過的工程規則，不該因為放久而變得不重要；personal instance 的 LTM 混著會過期的生活
+  事實，所以讓它衰減。
+- **只有 code 模式有 urgency_boost。** 它是給還沒被引用、但有硬期限的東西的手動逃生口。
+  personal 模式的緊急程度靠 `deadline` 欄位驅動，不走分數。
 
 分數唯一的用途是**排序和決定封存／遺忘的門檻**，不是拿來回答問題的。檢索深度由問題的形狀決定
 （`RETRIEVAL.md` 的 question → depth 對應表），不是由分數決定。
 
 ## 六、一條教訓的完整路徑
 
-以 2026-12-13 整併的其中一條為例：
+**先講清楚這是哪一種路徑。** `lessons-inbox/` 這條 lane 在 2026-12-13 才上線，
+所以到寫這份文件為止，**還沒有任何一條教訓走完過全程**。現有的 44 條 pattern 都是舊 lane
+（instance 自己開 PR 改 `PATTERNS.md`）進來的，§36 `capture-lane-completeness` 的 source
+是 2026-11-08，比 inbox 早一個月。下面用它的內容當例子，但標清楚哪幾步是它當初真的走過的、
+哪幾步是新 lane 從今以後會走的。
 
 ```
-1. 某個 session 發現「一個 capture lane 可以每個指標都綠、同時丟掉 84% 的輸入」
-2. session 結束時寫進 journal/（L3a），distilled: false
-3. 當晚 dream 的 Phase 3 操作 1 讀到它，判斷這是 agent 設計層級、換 domain 仍成立
-4. dream 寫一個檔案進 personal-agent-factory/lessons-inbox/，frontmatter 帶
-   instance、source（要有日期）、target（new 或既有 pattern id），開 PR，不改 PATTERNS.md
-5. 同時把一行摘要 append 到自己的 .agent-factory/manifest.json lessonsLearned[]
-6. 週日 09:00 整併器把所有待處理的一起讀，分群、指派編號、改 PATTERNS.md、開一個 PR
-7. 另一家族模型（gemini）審查這個 PR，取得共識且 CI 全綠之後自動合併
-8. 合併時 PR body 的 Closes #N 把被消化掉的 lesson PR 一起關掉
+1. 某個 session 發現「一個 capture lane 可以每個指標都綠、同時丟掉 84% 的輸入」   [舊=新]
+2. session 結束時寫進 journal/（L3a），distilled: false                          [舊=新]
+3. 當晚 dream 的 Phase 3 操作 1 讀到它，判斷這是 agent 設計層級、換 domain 仍成立   [舊=新]
+4. 舊：dream 自己猜下一個空編號，改 PATTERNS.md，開 lesson/{instance}/{slug} PR
+   新：dream 寫一個不帶編號的檔案進 lessons-inbox/，一樣開 lesson/{instance}/{slug} PR，
+       但完全不碰 PATTERNS.md                                                    [分歧]
+5. 兩邊都把一行摘要 append 到自己的 .agent-factory/manifest.json lessonsLearned[]  [舊=新]
+6. 舊：等人工批次處理（實測結果是平均 35 天，最久 64 天，19 個同時卡住）
+   新：週日 09:00 整併器一次讀完所有待處理的，分群、指派編號、改 PATTERNS.md、開一個 PR [分歧]
+7. 另一家族模型審查整併 PR，取得共識且 CI 全綠之後自動合併                          [新]
+8. 合併時整併 PR body 的 Closes #N 把被消化掉的 lesson PR 一起關掉                 [新]
 9. 下一次 pattern-audit 會看到各 instance 的 patternsInherited[] 落後，提出 backprop 建議
 ```
 
-成品是 `PATTERNS.md` §36 `capture-lane-completeness`。
+第 4 步兩邊都開 PR，差別只在**檔案放哪裡、誰指派編號**。整併器的 `build_packet()` 會把每個
+open 的 `lesson/*` PR 連同完整 diff 一起餵給模型，所以 inbox 檔案放在 PR 裡就讀得到，
+不需要先合進 `main`——這很重要，因為 `AGENTS.md` 禁止直推 `main`。
+
+第 6 步是整個改動的重點：舊路徑的「等人工批次處理」沒有排程、沒有量測，所以它安靜地累積了兩個月。
 
 ### source 欄位為什麼是硬性要求
 
@@ -248,13 +281,13 @@ plist 檔案不是執行中的工作，空輸出不是空結果，token 存在�
 
 | 想改什麼 | 改哪裡 |
 |---|---|
-| dream 的 phase 或操作 | `scripts/dream.md`（樣板），然後各 instance 自己的副本 |
-| 分數公式、半衰期、封存門檻 | `scripts/memory_scoring.py`（正典實作，instance 用 symlink 或 wrapper） |
-| 工程紀律的新教訓 | `ENGINEERING-LESSONS.md`，開 `lesson/{instance}/{slug}` PR |
+| dream 的 phase 或操作 | `$FACTORY/framework/scripts/dream.md`（樣板），然後各 instance 自己的副本 |
+| 分數公式、半衰期、封存門檻 | `$FACTORY/framework/scripts/memory_scoring.py`（正典實作，instance 用 symlink 或 wrapper） |
+| 工程紀律的新教訓 | `$FACTORY/framework/ENGINEERING-LESSONS.md`，開 `lesson/{instance}/{slug}` PR |
 | agent 設計的新教訓 | `personal-agent-factory/lessons-inbox/`，不要碰 `PATTERNS.md` 的編號 |
-| 體檢報告量什麼 | `scripts/fleet-bloat-report.py`，記得加對應的測試 |
+| 體檢報告量什麼 | `$FACTORY/framework/scripts/fleet-bloat-report.py`，記得加對應的測試 |
 | 整併器的行為 | `personal-agent-factory/scripts/consolidate-lessons.py` |
-| 規則的強制層級 | `ENFORCEMENT-LADDER.md`，7 階由強到弱，寫成文件是最弱的第 7 階 |
+| 規則的強制層級 | `$FACTORY/framework/ENFORCEMENT-LADDER.md`，7 階由強到弱，寫成文件是最弱的第 7 階 |
 
 最後一條最常被忽略：把一條規則寫進文件，是強制階梯的**最低**一階。
 真正會被遵守的是能在使用點攔下來的東西——hook、CI 斷言、型別、啟動時失敗。
