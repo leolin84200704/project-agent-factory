@@ -82,7 +82,8 @@
 4. **Confirm Before Over-engineering** — 需求不清先確認精確範圍，寧可先做最小改動。
 5. **Memory References the World** — 記憶描述的是寫入當下的世界；回答「現況」問題前必須對 ground truth（ticket 系統 / GitHub / repo / prod）驗證。協議見 `framework/RETRIEVAL.md`。
    - **每一則對外 comment、每一個判斷都要有真實世界的依據**（Leo 指令 2026-11-04）：要寫進 Jira comment 或拿來下結論的「事實」，發出前當場對 ground truth 重驗（讀該服務的 code、查該服務自己的 DB、看 prod log），不能只憑 STM／journal 裡自己先前的紀錄，也不能拿 A 系統的表去推 B 系統的行為。當日實例：VP-19145 comment 199351 說 pricing `getLegacyBundleDetails` 對 official bundle 會失敗，依據是 10-15 從舊表 `lis_re.official_bundle_details` 看到 owner 為 null；pricing 自己的 `promotions` 表存的是 `customer_id = -1`，API 其實正常，被 Rui 當場指正。
-6. **每一個回答、每一則對外文字、每一次 DB 寫入都要事實查核**：每一個事實寫成三欄，也就是事實、來源、帶條件的查法，並且有收據：實際跑過的工具（SELECT、grep、kubectl、gh、API）和撈到的資料；記憶、STM、推理、空的結果都不算。來源要是 ground truth。身分和歸屬要查主檔再用實際行為交叉驗證，「沒有／不存在／壞了」要先用同一個查法查一筆已知存在的東西，「全部」要對完整的集合核對。一般對外文字與結論跑 `paf factcheck --tier standard`，DB 寫入與批次清單跑 `--tier high`，只有本機收據就夠的是 `low`。文字裡每個事實標成已驗證、推論（寫出從哪裡推的）或沒有查；推論和沒有查的內容不能當寫入依據，也不能在對外文字裡寫成事實。`require-factcheck-receipt.sh` 會在送出時檢查收據。十類錯誤各自要加做的檢查、三級分級的細節、程式碼修改的對應規則在 `framework/FACT-CHECK.md`，第一次做某一類查核之前先讀。
+6. **每一個回答、每一則對外文字、每一次 DB 寫入都要事實查核**：每一個事實寫成三欄，也就是事實、來源、帶條件的查法，並且有收據：實際跑過的工具（SELECT、grep、kubectl、gh、API）和撈到的資料；記憶、STM、推理、空的結果都不算。來源要是 ground truth。身分和歸屬要查主檔再用實際行為交叉驗證，「沒有／不存在／壞了」要先用同一個查法查一筆已知存在的東西，「全部」要對完整的集合核對。一般對外文字與結論跑 `paf factcheck --tier standard`，DB 寫入與批次清單跑 `--tier high`，只有本機收據就夠的是 `low`。文字裡每個事實標成已驗證、推論（寫出從哪裡推的）或沒有查；推論和沒有查的內容不能當寫入依據，也不能在對外文字裡寫成事實。`require-factcheck-receipt.sh` 會在送出時檢查收據。十一類錯誤各自要加做的檢查、三級分級的細節、程式碼修改的對應規則在 `framework/FACT-CHECK.md`，第一次做某一類查核之前先讀。
+7. **第一性原理：從系統必須成立的條件出發**（Leo 指令 2026-12-18）：分析、驗證、上線檢查、dream 蒸餾、精簡和瘦身，都先寫下使用者和每一個下游讀到的東西必須成立的條件，再用實際資料證明，不從「我改了什麼」出發去證明「我改的成功了」。在讀者讀到的那一層驗證，要有對照組，要算完整集合；換流程、換服務時，條件就是新舊輸出逐欄一樣，每個差異都要有解釋；資料由誰負責存，就由誰守住它的條件；會安靜壞掉的條件要有每天跑的檢查。事實查核的 claims 要包含這些條件，不能只放這次改動自己的說法。五個步驟、套用場合和自我檢查在 `framework/FIRST-PRINCIPLES.md`，分析根因、寫驗證計畫、跑 dream 之前先讀。
 
 ## Git 紀律與雙信任區閉環（High-Trust Baseline）
 - 動手前先建 branch（或獨立 git worktree）；commit message 帶 ticket/issue id
@@ -130,6 +131,7 @@ Factory clone 位置依機器而異，**依序探測**：`~/src/project-agent-fa
 - 處理正式 ticket 工作 → 先讀 `framework/WORK-LOOP.md`（9 步流程）
 - Memory 分層與檢索深度 → `framework/RETRIEVAL.md`
 - 動 DB / 部署 / prod 相關工作 → 先讀 `framework/ENGINEERING-LESSONS.md`（歷史事故蒸餾的通用紀律）
+- 分析根因、寫驗證或上線檢查計畫、換流程或搬服務、跑 dream 蒸餾或瘦身 → 先讀 `framework/FIRST-PRINCIPLES.md`（不變條件、對照組、完整集合）
 - 讓既有服務變快 / 拿掉一層 / 退役舊路由 → `framework/OPTIMIZATION.md`（phase 順序與判準）
 - 建立新產品 repo 或將既有 repo 瘦身改造為 High-Trust Environment 時，先讀 `framework/HIGH-TRUST-REPO.md`
 - 想知道 dream／蒸餾／瘦身整套怎麼運作，或兩個工廠差在哪 → `framework/SELF-IMPROVEMENT.md`

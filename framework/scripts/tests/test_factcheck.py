@@ -176,6 +176,9 @@ class DeterministicTest(Base):
         self.assertEqual(self.check([c(label="probably")])[0], 1)
         self.assertEqual(self.check([c(category="Z")])[0], 1)
 
+    def test_category_k_is_accepted(self):
+        self.assertEqual(self.check([c(category="K")])[0], 0)
+
     def test_commands_run_in_claims_file_directory(self):
         (self.dir / "evidence.txt").write_text("row\n")
         self.assertEqual(self.check([c(command="cat evidence.txt")])[0], 0)
