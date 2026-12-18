@@ -1,7 +1,7 @@
 ---
 title: Fact-check gate (framework)
 audience: Any LLM acting as one of Leo's agents, before it answers, sends text, or writes data
-purpose: Define what counts as a checked fact, the ten ways facts went wrong, and the receipt that `paf factcheck` and `require-factcheck-receipt.sh` enforce.
+purpose: Define what counts as a checked fact, the eleven ways facts went wrong, and the receipt that `paf factcheck` and `require-factcheck-receipt.sh` enforce.
 ---
 
 # 事實查核閘門

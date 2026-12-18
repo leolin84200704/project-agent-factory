@@ -86,7 +86,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-CATEGORIES = set("ABCDEFGHIJ")
+CATEGORIES = set("ABCDEFGHIJK")
 LABELS = ("verified", "inferred", "unchecked")
 FAMILIES = ("claude", "gemini")
 TIERS = ("low", "standard", "high")
@@ -472,7 +472,7 @@ def check_claim(claim: dict[str, Any], timeout: int, cwd: Path | None, registry:
         problems.append(f"label must be one of {LABELS}")
         return result
     if category and category not in CATEGORIES:
-        problems.append(f"unknown category {category!r} (expected A-J)")
+        problems.append(f"unknown category {category!r} (expected A-K)")
     if label == "unchecked":
         return result
     if label == "inferred":
