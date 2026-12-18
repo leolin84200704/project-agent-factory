@@ -135,6 +135,12 @@ STM 裡的 `status:` 落後現實。先跑 `reconcile-jira.py --apply`（或該 
 ACE 2025 量到一份 18k token 的 playbook 在一次重寫之後剩下 122 token。
 唯一的例外是明確標成自動生成的檔案（`failures.md`、`rules.md`、`_index.md`）。
 
+**精簡和瘦身都照第一性原理做**（Leo 指令 2026-12-18，`framework/FIRST-PRINCIPLES.md`）。記憶存在的目的，是讓 agent 之後做對判斷。
+所以蒸餾的教訓寫成三件事：被違反的條件、既有檢查為什麼沒看到、補上的機制，不寫成事故經過。
+合併之前先列出兩個檔案支撐哪些判斷，確認合併後的檔案還支撐每一個。
+矛盾能對 ground truth 查的就去查，不直接信比較新的檔案。
+還被 LTM 規則或未結的票引用的檔案，不封存也不遺忘。STM 修剪之前，要確認被移走的內容裡，之後判斷要用到的事實都已經搬進 `## Current state`。
+
 ### Phase 4 — 重算分數、重建索引
 
 跑 `framework/scripts/memory_scoring.py`。它做自動連結、重算分數、重建所有 `_index.md`。

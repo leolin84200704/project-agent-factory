@@ -19,8 +19,9 @@
 1. 從 `{ticket_system}` 取得 ticket 內容
 2. 用 Agent 工具派 Explore 子 agent 調查相關程式碼和設定
 3. 辨識 ticket 類型、影響範圍、相關 service
-4. 草擬 1~3 個解決方案
-5. 記錄到 STM: Ticket Analysis + Approaches Considered
+4. **寫下不變條件**（`framework/FIRST-PRINCIPLES.md`）：列出這次會碰到的輸出有哪些讀者（畫面、PDF、email、帳務、報告、其他服務），每個讀者讀的欄位各自是一個必須成立的條件。換流程、換服務、換 API、搬 route 的 ticket，條件一律是「同樣的輸入，新舊輸出逐欄一樣」。修 bug 時寫出被違反的那個條件，並回答既有的檢查為什麼沒看到它
+5. 草擬 1~3 個解決方案
+6. 記錄到 STM: Ticket Analysis（含不變條件清單）+ Approaches Considered
 
 ## Step 3: Debate（正反辯論 — 按風險分級）
 先分級再決定要不要辯論：
@@ -66,6 +67,8 @@
 
 ## Step 6: Deterministic Verify & Cross-Model PR Consensus（確定性驗證與雙異質模型共識）
 1. 執行 `paf verify --repo {repo} --mode pre-push`，產生綁定 `HEAD` SHA 的 Verification Artifact（含 Dune static checks、build、typecheck、行為級 unit test、boot smoke）。新 logic 必附**行為級**測試（mock 掉共用路徑的假綠燈不算）。
+   - **驗證的對象是 Step 2 的不變條件，不只是這次的改動**：staging 和 prod 的驗證要讀讀者讀到的那一層（存下的資料、API 回應、產出的檔案），逐欄和同一時間沒改過的路徑（對照組）並排比，對完整集合算比例。只數「有幾列、有沒有錯誤」不算驗證。`paf factcheck` 的 claims 檔要放這些條件的說法，不能只放改動自己的說法。
+   - **換流程、換服務、換 API、搬 route**：結票之前，同一批真實輸入，新舊兩邊存下的所有表、所有欄位逐一比對，每一個差異都寫出原因和影響。比對沒做完，不轉 Done。
 2. **雙異質模型持久化 Session PR 共識閉環（預設標準）**：
    - 作者執行 `paf ship --repo {repo} --consensus --author-family <claude|gemini>` 單趟驅動完整五步閉環：`開 PR -> 直接呼叫另一家族模型（claude <-> gemini），兩個模型各自固定同一個持久化 session（claude --session-id/--resume、agy --conversation）來回討論與修正 -> 對最新 headRefOid 達成 SHA-pinned approve 共識且 CI 全綠後立即原子合併 -> 關閉並清理兩個共識 session -> 跑 post-merge 測試，若有設定 deploy 則執行 deploy 並在 deploy 後再測試一次`。
    - **每次檢測審查必先自動自評模型（`model_router.py`）**：`paf_watcher.py` 在每一輪啟動審查或作者修正前，都會依實際 git diff、變更檔案路徑與輪次自動呼叫 `select_pr_models()` 評斷風險等級並顯式傳入 `--model` 與 `--effort`（例如標準單第 1 輪用 `sonnet --effort medium` / `gemini-4-hydrogen-medium`，第 2 輪爭議自動升至 `sonnet --effort high` / `gemini-4-neon-medium`，高風險 DB 或權限變更用 `opus --effort high` / `gemini-4-neon-high`）。
@@ -86,7 +89,7 @@
 ## Step 8: Retrospective（回顧反思）
 讀取完整 STM 紀錄，進行反思：
 1. **結果比較**: 初始分析假設 vs 最終結果
-2. **失敗分析**: 每個失敗的 root cause、是否可預防
+2. **失敗分析**: 每個失敗寫成三件事：被違反的不變條件、既有的檢查為什麼沒看到它（沒有對照組、只驗了自己寫下的說法、只數列數沒讀內容、資料的負責方沒有守、沒有持續的檢查）、補上的機制。是否可預防也照這三件事回答
 3. **模式識別**: 是否匹配已知 pattern、新發現
 4. **教訓**: 技術面、流程面、工具面；每條做**下推檢查**——能否變成確定性機制
    （hook / grader / constraint / regression 題）而非 prose？參

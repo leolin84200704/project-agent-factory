@@ -56,6 +56,8 @@ Execute applicable operations:
 
 1. **Distill journal** — For `undistilled_journal` entries: extract generalizable insights (Decisions + why, ruled-out approaches, user feedback) into the appropriate LTM file (emr-integration.md, patterns.md, repos.md, ticket-routing.md). Set `distilled: true` in the entry's frontmatter. This is the ONLY path by which LTM gets written — the work loop never writes LTM directly.
 
+   **Distill from first principles** (`$FACTORY/framework/FIRST-PRINCIPLES.md`). Write each lesson as three parts: the condition that must hold for users or downstream readers and was broken, why the existing checks did not see it (no control group, only the author's own claims were checked, rows were counted but not read, the owner of the data did not enforce it, no recurring check), and the mechanism that now catches it. Do not write the incident as a story. A lesson whose third part is only "be more careful" is not finished: name the check, the owner, or the monitor, or list it under Notes for Leo as an open mechanism.
+
    **Universal-lesson routing** — if an insight would hold at any employer or project, file it to the owning factory. **Two destinations, two different procedures. Classify first, because the procedures are not interchangeable.**
 
    | Kind | Destination | Procedure |
@@ -82,17 +84,19 @@ Execute applicable operations:
 
 2. **Extract** — For `lasting_insight` STM files: extract Lessons Learned to the appropriate LTM file. Grep the target LTM file first; don't duplicate if already extracted.
 
-3. **Merge** — For `overlap` files: combine into one, preserve all unique content, delete the redundant file.
+3. **Merge** — For `overlap` files: combine into one, preserve all unique content, delete the redundant file. Before deleting, list the decisions the two files let an agent make correctly (which source to trust, which rule applies, which check to run) and confirm the merged file still supports each one.
 
 4. **Update** — For files with stale relative dates or outdated facts: fix dates, update `updated:` in frontmatter.
 
-5. **Resolve** — If new info in one file contradicts another: trust the newer file, add a resolution note.
+5. **Resolve** — If new info in one file contradicts another: when the fact can be checked against ground truth (ticket system, repo, DB, logs), check it and keep what ground truth shows; trust the newer file only when it cannot be checked, and say so in the resolution note.
 
 6. **Promote** — If a pattern appears in 3+ STM files: create a new LTM file consolidating that pattern.
 
 7. **Cross-ticket review** — If ≥5 STM files reached `completed` since the last cross-review (note the date of the last one in the dream log): read those 5+ Retrospective/Lessons sections together and look for systemic patterns worth an LTM entry. (This replaces the work loop's old "every 5 tickets" rule, which had no counter and never fired.)
 
 8. **Archive** — STM: `status: completed` AND `updated` > 30 days ago AND `score < 0.1` → move to `archive/`, update frontmatter. Journal: `distilled: true` AND age > 30 days → move to `archive/journal/`.
+
+   Archiving and forgetting are judged by what the memory protects, not only by score and age: if an LTM rule or an open ticket still cites the file as its source, do not archive or forget it, and note it in the dream log.
 
 9. **Forget** — For archived files where: `score < 0.05` AND age > 180 days AND category is NOT `emr_integration`. Delete permanently.
 

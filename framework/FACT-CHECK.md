@@ -26,7 +26,7 @@ purpose: Define what counts as a checked fact, the ten ways facts went wrong, an
 
 不算收據的東西：記憶、STM、handoff、LTM、journal、推理、別人說過的話、沒有實際跑的指令、空的結果、出錯的指令、被 `2>/dev/null` 吞掉錯誤的指令。
 
-## 十類錯誤和各自要加做的檢查
+## 十一類錯誤和各自要加做的檢查
 
 分類跨 ticket、跨資料型別。一個事實可以同時屬於好幾類。
 
@@ -42,6 +42,7 @@ purpose: Define what counts as a checked fact, the ten ways facts went wrong, an
 | H 驗證是假的 | 通過的理由不對 | mock 綠燈但方法名錯、測試沒跑、時間條件讓舊資料也符合 | 回答：如果什麼事都沒發生，這個驗證會失敗嗎 |
 | I 轉述走樣 | 引用別人的話時改了意思 | 「暫時 done」讀成 Done、把 subagent 結論轉給 Leo | 讀原始訊息，引用原文；subagent 的輸出是假設 |
 | J 寫出去沒讀回 | 送出或寫入的結果和以為的不同 | @mention 變純文字、PR comment 寫錯 SHA | 送出或寫入後讀回來 |
+| K 只驗了自己寫下的說法 | 查核只涵蓋作者想到的事，系統必須成立、但沒人寫下的條件沒有被查 | 換下單 API 時只驗「訂單下得成功、成員都在」，沒驗「存下的欄位和舊流程一樣」；上線驗證讀的兩筆單本身欄位就是空的，44 天後客戶回報 | claims 從不變條件產生（`framework/FIRST-PRINCIPLES.md`）：每個下游讀的欄位、換流程時新舊逐欄比對、同一時間沒改過的路徑當對照組 |
 
 ## 標示
 
@@ -141,8 +142,8 @@ warn 模式先跑兩週。之後看 hook-log：pass、paused、override 各幾�
 
 ## 和其他規則的關係
 - 和 Lauren Tan 的 pstack verification 相同的地方：查真的產物而不是代理指標、判斷的人不是寫的人、`/arena` 用不同廠商的評審、反例要能重現、檢查要先看過它失敗。這份文件多做的三件事：事實陳述也要查（她主要查程式碼）、驗證先盲測（她的 `/interrogate` 會把作者意圖交給審查方）、資料系統裡要明確指出哪個來源才是 ground truth（她的環境裡跑著的 app 就是唯一的來源）。
-- AGENTS.md 原則 0（同步世界）和原則 5（記憶不是世界）處理的是 E 類。這份文件把範圍擴大到十類，並且定義收據。
-- ENGINEERING-LESSONS 裡各條驗證教訓是這十類的具體案例，新的教訓寫進去時標出它屬於哪一類。
+- AGENTS.md 原則 0（同步世界）和原則 5（記憶不是世界）處理的是 E 類。這份文件把範圍擴大到十一類，並且定義收據。
+- ENGINEERING-LESSONS 裡各條驗證教訓是這十一類的具體案例，新的教訓寫進去時標出它屬於哪一類。
 - `validate-outbound-placeholders.sh` 檢查對外文字有沒有 placeholder，這個 hook 檢查對外文字的事實有沒有收據，兩個並存。
 
 ## AGENTS.md 核心原則 6 的完整原文
