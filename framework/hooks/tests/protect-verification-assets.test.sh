@@ -79,4 +79,67 @@ else
   FAIL=1
 fi
 
+# 6. Human-only file (`human_only_files: ["CORE.md", "notes.ipynb"]`) is hard-blocked on first attempt,
+#    retry, `.tool_input.path` payloads, and `NotebookEdit` `.tool_input.notebook_path` payloads, even when
+#    PAF_AUTONOMOUS=0, and even if working-tree `.agent-verify.json` strips `human_only_files` after `HEAD`.
+mkdir -p "$TMP_ROOT/human-repo"
+cat <<'EOF' > "$TMP_ROOT/human-repo/.agent-verify.json"
+{"version":1,"human_only_files":["CORE.md","notes.ipynb"]}
+EOF
+echo '# CORE' > "$TMP_ROOT/human-repo/CORE.md"
+echo '{}' > "$TMP_ROOT/human-repo/notes.ipynb"
+git -C "$TMP_ROOT/human-repo" init -q -b main
+git -C "$TMP_ROOT/human-repo" config user.email t@t
+git -C "$TMP_ROOT/human-repo" config user.name t
+git -C "$TMP_ROOT/human-repo" add .agent-verify.json CORE.md notes.ipynb
+git -C "$TMP_ROOT/human-repo" -c core.hooksPath=/dev/null commit -qm init
+
+run_hook_raw() {
+  local payload="$1"
+  PAF_AUTONOMOUS=0 bash "$HOOK" <<<"$payload"
+}
+
+set +e
+run_hook "$TMP_ROOT/human-repo" "CORE.md" 0 >/dev/null 2>&1
+rc_ho1=$?
+run_hook "$TMP_ROOT/human-repo" "$TMP_ROOT/human-repo/CORE.md" 0 >/dev/null 2>&1
+rc_ho2=$?
+run_hook_raw "{\"session_id\":\"$SESSION\",\"cwd\":\"$TMP_ROOT/human-repo\",\"tool_input\":{\"path\":\"CORE.md\"}}" >/dev/null 2>&1
+rc_ho_path=$?
+run_hook_raw "{\"session_id\":\"$SESSION\",\"cwd\":\"$TMP_ROOT/human-repo\",\"tool_input\":{\"notebook_path\":\"notes.ipynb\"}}" >/dev/null 2>&1
+rc_ho_nb=$?
+rc_ho_case=2
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  run_hook "$TMP_ROOT/human-repo" "core.md" 0 >/dev/null 2>&1
+  rc_ho_case=$?
+fi
+echo '{"version":1}' > "$TMP_ROOT/human-repo/.agent-verify.json"
+run_hook "$TMP_ROOT/human-repo" "CORE.md" 0 >/dev/null 2>&1
+rc_ho_stripped=$?
+set -e
+if [[ "$rc_ho1" -eq 2 && "$rc_ho2" -eq 2 && "$rc_ho_path" -eq 2 && "$rc_ho_nb" -eq 2 && "$rc_ho_case" -eq 2 && "$rc_ho_stripped" -eq 2 ]]; then
+  echo "PASS human_only_files hard-blocked across retries, path/notebook_path/case payloads, and HEAD fallback"
+else
+  echo "FAIL human_only_files guard: rc1=$rc_ho1 rc2=$rc_ho2 path=$rc_ho_path nb=$rc_ho_nb case=$rc_ho_case stripped=$rc_ho_stripped (expected all 2)"
+  FAIL=1
+fi
+
+# 7. Fail-closed on malformed JSON or non-list `human_only_files` in `.agent-verify.json` (even without git HEAD).
+mkdir -p "$TMP_ROOT/malformed-repo"
+echo '# CORE' > "$TMP_ROOT/malformed-repo/CORE.md"
+echo '{invalid json' > "$TMP_ROOT/malformed-repo/.agent-verify.json"
+set +e
+run_hook "$TMP_ROOT/malformed-repo" "CORE.md" 0 >/dev/null 2>&1
+rc_bad_json=$?
+echo '{"version":1,"human_only_files":"CORE.md"}' > "$TMP_ROOT/malformed-repo/.agent-verify.json"
+run_hook "$TMP_ROOT/malformed-repo" "CORE.md" 0 >/dev/null 2>&1
+rc_bad_type=$?
+set -e
+if [[ "$rc_bad_json" -eq 2 && "$rc_bad_type" -eq 2 ]]; then
+  echo "PASS protect-verification-assets fails closed on malformed JSON and non-list human_only_files"
+else
+  echo "FAIL fail-closed config guard: bad_json=$rc_bad_json bad_type=$rc_bad_type (expected 2, 2)"
+  FAIL=1
+fi
+
 exit "$FAIL"

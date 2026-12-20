@@ -1673,6 +1673,301 @@ sys.exit(1)
     else:
         print("PASS paf select-model returns deterministic four-role model routing plan")
 
+    # 28. `human_only_files` (such as L0 `CORE.md`) always pause for `--approved-governance` even with
+    #     verified dual-model consensus, while non-human-only governance files (`AGENTS.md`) still merge on
+    #     consensus; stripping an entry from `human_only_files` on a branch also pauses.
+    ho_repo = pathlib.Path(tempfile.mkdtemp())
+    subprocess.run(["git", "init", "-b", "main"], cwd=ho_repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.test"], cwd=ho_repo, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=ho_repo, check=True)
+    (ho_repo / ".agent-verify.json").write_text(
+        json.dumps(
+            {
+                "zone": "autonomous",
+                "default_branch": "main",
+                "allow_lint_only": True,
+                "human_only_files": ["CORE.md", "CUSTOM_L0.txt"],
+                "commands": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (ho_repo / "CORE.md").write_text("l0 v1\n", encoding="utf-8")
+    (ho_repo / "CUSTOM_L0.txt").write_text("custom l0 v1\n", encoding="utf-8")
+    (ho_repo / "AGENTS.md").write_text("l1 v1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=ho_repo, check=True)
+    subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", "init"],
+        cwd=ho_repo,
+        check=True,
+        capture_output=True,
+    )
+
+    def ho_check_branch(branch_name: str, mutate_fn, touched: list[str], extra_args: list[str] | None = None):
+        subprocess.run(["git", "checkout", "main"], cwd=ho_repo, check=True, capture_output=True)
+        subprocess.run(["git", "checkout", "-B", branch_name], cwd=ho_repo, check=True, capture_output=True)
+        mutate_fn()
+        subprocess.run(["git", "add", "."], cwd=ho_repo, check=True)
+        subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", branch_name],
+            cwd=ho_repo,
+            check=True,
+            capture_output=True,
+        )
+        b_sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ho_repo, text=True, capture_output=True, check=True
+        ).stdout.strip()
+        fix = ho_repo / ".git" / f"pr-{branch_name}.json"
+        fix.write_text(
+            json.dumps(
+                {
+                    "number": 201,
+                    "url": "https://example.test/pr/201",
+                    "state": "OPEN",
+                    "headRefName": branch_name,
+                    "baseRefName": "main",
+                    "headRefOid": b_sha,
+                    "body": f'<!-- paf-consensus: {{"role":"author","model_family":"claude","head_sha":"{b_sha}","round":1}} -->',
+                    "comments": [
+                        {
+                            "body": f'<!-- paf-consensus: {{"role":"reviewer","model_family":"gemini","verdict":"approve","head_sha":"{b_sha}","round":1}} -->'
+                        }
+                    ],
+                    "files": [{"path": p} for p in touched],
+                    "statusCheckRollup": [{"name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return run_paf(
+            ["ship", "--repo", str(ho_repo), "--pr-fixture", str(fix), "--dry-run", *(extra_args or [])],
+            cwd=ho_repo,
+        )
+
+    r_ho_agents = ho_check_branch(
+        "l1-edit", lambda: (ho_repo / "AGENTS.md").write_text("l1 v2\n", encoding="utf-8"), ["AGENTS.md"]
+    )
+    r_ho_core_paused = ho_check_branch(
+        "l0-edit", lambda: (ho_repo / "CORE.md").write_text("l0 v2\n", encoding="utf-8"), ["CORE.md"]
+    )
+    r_ho_core_approved = ho_check_branch(
+        "l0-approved",
+        lambda: (ho_repo / "CORE.md").write_text("l0 v3\n", encoding="utf-8"),
+        ["CORE.md"],
+        ["--approved-governance"],
+    )
+    r_ho_custom_paused = ho_check_branch(
+        "l0-custom-edit",
+        lambda: (ho_repo / "CUSTOM_L0.txt").write_text("custom l0 v2\n", encoding="utf-8"),
+        ["CUSTOM_L0.txt"],
+    )
+    r_ho_rename_paused = ho_check_branch(
+        "l0-rename",
+        lambda: subprocess.run(["git", "mv", "CORE.md", "CORE-MOVED.md"], cwd=ho_repo, check=True),
+        ["CORE-MOVED.md"],
+    )
+    # When local checkout sits on `main` (where `CORE.md` still exists) and the PR head SHA is absent
+    # from the local git object store, `merge-consensus` must fail closed instead of falling back to HEAD;
+    # when the PR head SHA is present locally, a non-L0 edit still merges on consensus from `main`.
+    subprocess.run(["git", "checkout", "main"], cwd=ho_repo, check=True, capture_output=True)
+    unfetched_sha = "e" * 40
+    unfetched_fix = ho_repo / ".git" / "pr-l0-unfetched-rename.json"
+    unfetched_fix.write_text(
+        json.dumps(
+            {
+                "number": 204,
+                "url": "https://example.test/pr/204",
+                "state": "OPEN",
+                "headRefName": "l0-unfetched-rename",
+                "baseRefName": "main",
+                "headRefOid": unfetched_sha,
+                "changedFiles": 1,
+                "body": f'<!-- paf-consensus: {{"role":"author","model_family":"claude","head_sha":"{unfetched_sha}","round":1}} -->',
+                "comments": [
+                    {
+                        "body": f'<!-- paf-consensus: {{"role":"reviewer","model_family":"gemini","verdict":"approve","head_sha":"{unfetched_sha}","round":1}} -->'
+                    }
+                ],
+                "files": [{"path": "CORE-MOVED.md"}],
+                "statusCheckRollup": [{"name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_ho_unfetched_paused = run_paf(
+        ["merge-consensus", "--repo", str(ho_repo), "--pr-fixture", str(unfetched_fix), "--dry-run"],
+        cwd=ho_repo,
+    )
+    r_ho_agents_from_main = run_paf(
+        [
+            "merge-consensus",
+            "--repo",
+            str(ho_repo),
+            "--pr-fixture",
+            str(ho_repo / ".git" / "pr-l1-edit.json"),
+            "--dry-run",
+        ],
+        cwd=ho_repo,
+    )
+    # Truncated PR file list in a repo declaring `human_only_files` fails closed and pauses.
+    subprocess.run(["git", "checkout", "main"], cwd=ho_repo, check=True, capture_output=True)
+    subprocess.run(["git", "checkout", "-B", "l0-trunc"], cwd=ho_repo, check=True, capture_output=True)
+    (ho_repo / "README.md").write_text("trunc\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=ho_repo, check=True)
+    subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", "l0-trunc"],
+        cwd=ho_repo,
+        check=True,
+        capture_output=True,
+    )
+    trunc_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=ho_repo, text=True, capture_output=True, check=True
+    ).stdout.strip()
+    trunc_fix = ho_repo / ".git" / "pr-l0-trunc.json"
+    trunc_fix.write_text(
+        json.dumps(
+            {
+                "number": 203,
+                "url": "https://example.test/pr/203",
+                "state": "OPEN",
+                "headRefName": "l0-trunc",
+                "baseRefName": "main",
+                "headRefOid": trunc_sha,
+                "changedFiles": 50,
+                "body": f'<!-- paf-consensus: {{"role":"author","model_family":"claude","head_sha":"{trunc_sha}","round":1}} -->',
+                "comments": [
+                    {
+                        "body": f'<!-- paf-consensus: {{"role":"reviewer","model_family":"gemini","verdict":"approve","head_sha":"{trunc_sha}","round":1}} -->'
+                    }
+                ],
+                "files": [{"path": "README.md"}],
+                "statusCheckRollup": [{"name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_ho_trunc_paused = run_paf(
+        ["ship", "--repo", str(ho_repo), "--pr-fixture", str(trunc_fix), "--dry-run"],
+        cwd=ho_repo,
+    )
+    r_ho_strip = ho_check_branch(
+        "l0-strip",
+        lambda: (ho_repo / ".agent-verify.json").write_text(
+            json.dumps(
+                {"zone": "autonomous", "default_branch": "main", "allow_lint_only": True, "commands": {}}
+            ),
+            encoding="utf-8",
+        ),
+        [".agent-verify.json"],
+    )
+    r_ho_nonlist = ho_check_branch(
+        "l0-nonlist",
+        lambda: (
+            (ho_repo / ".agent-verify.json").write_text(
+                json.dumps(
+                    {
+                        "zone": "autonomous",
+                        "default_branch": "main",
+                        "allow_lint_only": True,
+                        "human_only_files": "CORE.md",
+                        "commands": {},
+                    }
+                ),
+                encoding="utf-8",
+            ),
+            (ho_repo / "README.md").write_text("note\n", encoding="utf-8"),
+        ),
+        ["README.md"],
+    )
+
+    bad_base_repo = pathlib.Path(tempfile.mkdtemp())
+    subprocess.run(["git", "init", "-b", "main"], cwd=bad_base_repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.test"], cwd=bad_base_repo, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=bad_base_repo, check=True)
+    (bad_base_repo / ".agent-verify.json").write_text("{corrupt base json\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=bad_base_repo, check=True)
+    subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", "corrupt-base"],
+        cwd=bad_base_repo,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(["git", "checkout", "-b", "fix-cfg"], cwd=bad_base_repo, check=True, capture_output=True)
+    (bad_base_repo / ".agent-verify.json").write_text(
+        json.dumps({"zone": "autonomous", "default_branch": "main", "allow_lint_only": True, "commands": {}}),
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=bad_base_repo, check=True)
+    subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", "fix-cfg"],
+        cwd=bad_base_repo,
+        check=True,
+        capture_output=True,
+    )
+    bad_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=bad_base_repo, text=True, capture_output=True, check=True
+    ).stdout.strip()
+    bad_fix = bad_base_repo / ".git" / "pr-bad-base.json"
+    bad_fix.write_text(
+        json.dumps(
+            {
+                "number": 202,
+                "url": "https://example.test/pr/202",
+                "state": "OPEN",
+                "headRefName": "fix-cfg",
+                "baseRefName": "main",
+                "headRefOid": bad_sha,
+                "body": f'<!-- paf-consensus: {{"role":"author","model_family":"claude","head_sha":"{bad_sha}","round":1}} -->',
+                "comments": [
+                    {
+                        "body": f'<!-- paf-consensus: {{"role":"reviewer","model_family":"gemini","verdict":"approve","head_sha":"{bad_sha}","round":1}} -->'
+                    }
+                ],
+                "files": [{"path": ".agent-verify.json"}],
+                "statusCheckRollup": [{"name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_ho_bad_base = run_paf(
+        ["ship", "--repo", str(bad_base_repo), "--pr-fixture", str(bad_fix), "--dry-run"],
+        cwd=bad_base_repo,
+    )
+
+    if (
+        "PAUSED_FOR_GOVERNANCE_APPROVAL" in r_ho_agents.stdout
+        or "MERGE_READY" not in r_ho_agents.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" in r_ho_agents_from_main.stdout
+        or "CONSENSUS_AUTONOMOUS_MERGE_READY" not in r_ho_agents_from_main.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_core_paused.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_custom_paused.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_rename_paused.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_unfetched_paused.stdout
+        or "<unknown-pr-files>" not in r_ho_unfetched_paused.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_trunc_paused.stdout
+        or "MERGE_READY" not in r_ho_core_approved.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_strip.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_nonlist.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_bad_base.stdout
+    ):
+        print(
+            "FAIL human_only_files gate: "
+            f"agents={r_ho_agents.stdout.strip()!r} "
+            f"agents_from_main={r_ho_agents_from_main.stdout.strip()!r} "
+            f"core_paused={r_ho_core_paused.stdout.strip()!r} "
+            f"custom_paused={r_ho_custom_paused.stdout.strip()!r} "
+            f"rename_paused={r_ho_rename_paused.stdout.strip()!r} "
+            f"unfetched_paused={r_ho_unfetched_paused.stdout.strip()!r} "
+            f"trunc_paused={r_ho_trunc_paused.stdout.strip()!r} "
+            f"core_approved={r_ho_core_approved.stdout.strip()!r} "
+            f"strip={r_ho_strip.stdout.strip()!r} "
+            f"nonlist={r_ho_nonlist.stdout.strip()!r} "
+            f"bad_base={r_ho_bad_base.stdout.strip()!r}"
+        )
+        failures += 1
+    else:
+        print("PASS human_only_files pauses L0 CORE.md and list-stripping edits even with consensus, while AGENTS.md merges")
+
     return 1 if failures else 0
 
 

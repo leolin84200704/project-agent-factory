@@ -376,5 +376,44 @@ if [ "$(git -C "$AVGIT" config --bool core.bare)" != "false" ] || [ "$(git -C "$
   fails=$((fails+1))
 fi
 
+echo "--- guard 4: human_only_files blocked in agent sessions, allowed in human shell ---"
+HO=$(mkrepo humanonly)
+printf '{"version":1,"human_only_files":["CORE.md"]}\n' > "$HO/.agent-verify.json"
+printf '# CORE v1\n' > "$HO/CORE.md"
+printf '# AGENTS v1\n' > "$HO/AGENTS.md"
+git -C "$HO" add -A && git -C "$HO" commit -qm init --no-verify
+
+printf '# AGENTS v2\n' > "$HO/AGENTS.md"
+git -C "$HO" add AGENTS.md
+CLAUDECODE=1 run 0 "agent session editing non-human-only AGENTS.md: allowed" "$HO" pre-commit
+git -C "$HO" commit -qm agents-v2 --no-verify
+
+printf '# CORE v2\n' > "$HO/CORE.md"
+git -C "$HO" add CORE.md
+CLAUDECODE=1 run_says 1 "guard 4" "Claude agent session staging CORE.md: blocked" "$HO" pre-commit
+ANTIGRAVITY_AGENT=1 run_says 1 "guard 4" "Antigravity agent session staging CORE.md: blocked" "$HO" pre-commit
+
+run_human() {
+  local want="$1" label="$2" repo="$3" hook="$4"
+  local out got mark='ok  '
+  out=$(cd "$repo" && env -u CLAUDECODE -u CLAUDE_SESSION_ID -u ANTIGRAVITY_AGENT -u ANTIGRAVITY_CONVERSATION_ID -u AGY_CONVERSATION_ID -u PAF_AUTONOMOUS -u PAF_SESSION_ID "$HOOKS/$hook" 2>&1)
+  got=$?
+  if [ "$got" != "$want" ]; then mark='FAIL'; fails=$((fails+1)); fi
+  printf '[%s] want=%s got=%s | %s\n' "$mark" "$want" "$got" "$label"
+  [ "$mark" = FAIL ] && echo "$out" | sed 's/^/        /'
+  return 0
+}
+
+run_human 0 "human terminal session staging CORE.md: allowed" "$HO" pre-commit
+git -C "$HO" reset -q HEAD -- CORE.md && git -C "$HO" checkout -- CORE.md
+
+printf '{"version":1,"human_only_files":[]}\n' > "$HO/.agent-verify.json"
+git -C "$HO" add .agent-verify.json
+CLAUDECODE=1 run_says 1 "remove human_only_files" "agent session stripping CORE.md from human_only_files: blocked" "$HO" pre-commit
+git -C "$HO" reset -q HEAD -- .agent-verify.json && git -C "$HO" checkout -- .agent-verify.json
+
+git -C "$HO" mv CORE.md CORE-RENAMED.md
+CLAUDECODE=1 run_says 1 "guard 4" "agent session renaming CORE.md via git mv: blocked" "$HO" pre-commit
+
 echo
 if [ "$fails" -eq 0 ]; then echo "ALL PASS"; else echo "$fails FAILED"; exit 1; fi

@@ -138,9 +138,96 @@ if [ -d "$repo_root/long-term-memory" ] && [ -d "$repo_root/storage/short_term_m
   done
 fi
 
+# ---------- guard 4: human_only_files cannot be committed from an agent session ----------
+# Scope: repositories declaring `human_only_files` in `.agent-verify.json` (working tree or HEAD).
+# Files such as L0 `CORE.md` are reserved for direct edits by the human owner outside agent runtimes.
+human_only_fail=0
+if [ -n "${CLAUDECODE:-}${CLAUDE_SESSION_ID:-}${ANTIGRAVITY_AGENT:-}${ANTIGRAVITY_CONVERSATION_ID:-}${AGY_CONVERSATION_ID:-}${PAF_AUTONOMOUS:-}${PAF_SESSION_ID:-}" ]; then
+  if [ -f "$repo_root/.agent-verify.json" ] || git cat-file -e "HEAD:.agent-verify.json" 2>/dev/null; then
+    ho_violation="$(python3 - "$repo_root" <<'PY'
+import json, os, re, subprocess, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+
+def parse_ho(raw: str) -> set[str] | None:
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    items = data.get("human_only_files")
+    if items is None:
+        return set()
+    if not isinstance(items, list):
+        return None
+    out: set[str] = set()
+    for item in items:
+        if not isinstance(item, str) or not item.strip():
+            return None
+        out.add(re.sub(r"^(?:\./)+", "", item.strip()))
+    return out
+
+head_ho: set[str] = set()
+res_head = subprocess.run(["git", "-C", str(root), "show", "HEAD:.agent-verify.json"], capture_output=True, text=True)
+if res_head.returncode == 0:
+    parsed_head = parse_ho(res_head.stdout)
+    if parsed_head is None:
+        print("malformed HEAD:.agent-verify.json human_only_files")
+        sys.exit(0)
+    head_ho = parsed_head
+
+staged_res = subprocess.run(
+    ["git", "-C", str(root), "diff", "--cached", "--no-renames", "--name-only"],
+    capture_output=True,
+    text=True,
+)
+staged = {re.sub(r"^(?:\./)+", "", line.strip()) for line in staged_res.stdout.splitlines() if line.strip()}
+
+idx_ho: set[str] = set()
+res_idx = subprocess.run(["git", "-C", str(root), "show", ":.agent-verify.json"], capture_output=True, text=True)
+if res_idx.returncode == 0:
+    parsed_idx = parse_ho(res_idx.stdout)
+    if parsed_idx is None:
+        if head_ho or ".agent-verify.json" in staged:
+            print("malformed staged .agent-verify.json human_only_files")
+            sys.exit(0)
+    else:
+        idx_ho = parsed_idx
+elif (root / ".agent-verify.json").is_file():
+    parsed_wt = parse_ho((root / ".agent-verify.json").read_text(encoding="utf-8"))
+    if parsed_wt is not None:
+        idx_ho = parsed_wt
+
+if head_ho and not head_ho.issubset(idx_ho):
+    removed = ", ".join(sorted(head_ho - idx_ho))
+    print(f"agent session attempted to remove human_only_files entry: {removed}")
+    sys.exit(0)
+
+protected = head_ho | idx_ho
+touched = sorted(staged & protected)
+if touched:
+    print(", ".join(touched))
+PY
+)"
+    if [ -n "$ho_violation" ]; then
+      echo ""
+      echo "x [guard 4] human-only file modified from an agent session: $ho_violation"
+      echo "    Files listed in human_only_files may only be modified and committed directly by Leo."
+      fail=1
+      human_only_fail=1
+    fi
+  fi
+fi
+
 if [ "$fail" -ne 0 ]; then
   echo ""
-  echo "If the content is genuinely intentional:  git commit --no-verify"
+  if [ "$human_only_fail" -ne 0 ]; then
+    echo "Commit rejected: human_only_files cannot be committed from an agent session."
+  else
+    echo "If the content is genuinely intentional:  git commit --no-verify"
+  fi
   echo ""
   exit 1
 fi

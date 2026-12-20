@@ -3,6 +3,9 @@
   "zone": "autonomous",
   "default_branch": "main",
   "require_blind_review": true,
+  "human_only_files": [
+    "CORE.md"
+  ],
   "consensus": {
     "require_hmac": true,
     "allow_same_family_fallback": true
@@ -18,11 +21,17 @@
     ]
   },
   "bootstrap": {
-    "ceiling_bytes": 34000,
+    "ceiling_bytes": 26000,
     "files": [
       "CORE.md",
       "AGENTS.md"
-    ]
+    ],
+    "file_limits": {
+      "CORE.md": {
+        "max_cjk_chars": 200,
+        "max_en_words": 150
+      }
+    }
   },
   "commands": {
     "lint": [
