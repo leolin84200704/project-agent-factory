@@ -1,13 +1,17 @@
 {
   "factory": "project-agent-factory",
   "role": "canonical-factory",
-  "version": "2.0.0",
-  "updated": "2026-11-15",
+  "version": "2.1.0",
+  "updated": "2026-12-19",
   "provides": [
     "CORE.md",
+    "profiles/engineering.md",
+    "profiles/personal.md",
     "AGENTS.md",
     "bin/paf",
+    "framework/harness",
     "framework/scripts/memory_scoring.py",
+    "framework/checks/bootstrap_budget.py",
     "framework/checks/dune_lint.py",
     "framework/hooks",
     "framework/githooks"

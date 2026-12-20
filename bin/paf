@@ -212,6 +212,7 @@ GOVERNANCE_FILE_RE = re.compile(
     r"^bin/paf$|"
     r"(^|/)(\.claude/settings[^/]*\.json|\.gemini/settings[^/]*\.json|\.gemini/config/|"
     r"\.github/workflows/[^/]+\.ya?ml|eval-tasks/[^/]+\.md|"
+    r"profiles/|framework/harness/|"
     r"hooks/|githooks/|framework/githooks/|"
     r"scripts/dream\.md|DailyJob/|launchd/|"
     r"\.claude/skills/|\.gemini/skills/|skills/)"

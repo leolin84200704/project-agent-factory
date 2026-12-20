@@ -1,7 +1,7 @@
 # {Agent Name} — {工作/專案名稱} Code Agent
 
-> Workspace-level context，只放這份工作/專案專屬的內容。
-> 個人溝通與工程通用紀律來自 `{factory_path}/CORE.md` 與 `{factory_path}/AGENTS.md`（自動載入），不要在此重複。
+> Workspace-level context，只放這份工作/專案專屬的內容。新建 code agent 骨架請從 `personal-agent-factory/templates/code-agent/` 建立（見 `BOOTSTRAP.md`）。
+> 個人溝通與工程通用紀律來自 `{factory_path}/CORE.md`（L0）與 `{factory_path}/profiles/engineering.md`（L1，透過 `.agent-factory/instance.json` `"profile": "engineering"` 自動路由，相容連結 `AGENTS.md`），不要在此重複。
 > 處理 ticket 時先讀 `{factory_path}/framework/WORK-LOOP.md`；memory 檢索深度見 `{factory_path}/framework/RETRIEVAL.md`。
 > 本 instance 採 Thin Composition：評分參數放 `.agent-factory/instance.json`（跑 `paf score --dir .`），產品 repo 驗證與雙信任區設定放 `.agent-verify.json`（跑 `paf verify` / `paf ship`）。
 
