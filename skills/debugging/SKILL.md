@@ -1,17 +1,22 @@
+---
+name: debugging
+description: Structured root-cause debugging discipline requiring live evidence, control groups, and reproduction before proposing fixes.
+version: 1.0.0
+owner: project-agent-factory
+trigger: debugging failures, flaky tests, or production anomalies
+inputs:
+  - failing logs, stack traces, or live system behavior
+outputs:
+  - evidence-backed root-cause diagnosis and minimal verified fix
+used_by:
+  - engineering agents
+reversibility: reversible
+limitations: Advisory skill; requires running live diagnostic commands to obtain receipts.
+---
+
 # Debugging Skill
 
 > Critical thinking and verification before making changes
-
----
-## Metadata
-```yaml
-name: debugging
-type: core
-agent: general
-priority: high
-```
-
----
 
 ## Purpose
 

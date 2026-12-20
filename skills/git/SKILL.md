@@ -1,18 +1,22 @@
+---
+name: git
+description: Safe git branch, commit, rebase, and push operations respecting protected branches and repository hooks.
+version: 1.0.0
+owner: project-agent-factory
+trigger: git branching, staging, committing, or pushing changes
+inputs:
+  - repository working tree and branch state
+outputs:
+  - clean feature branch commits ready for verification and PR
+used_by:
+  - code-agent instances
+reversibility: semi-reversible
+limitations: Remote pushes and merges require passing git hooks and trust-zone rules.
+---
+
 # Git Operations Skill
 
 > Git branch, commit, and push operations
-
----
-
-## Metadata
-```yaml
-name: git
-type: vcs
-agent: code-agent
-priority: high
-```
-
----
 
 ## Purpose
 

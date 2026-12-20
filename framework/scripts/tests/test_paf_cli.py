@@ -1968,6 +1968,147 @@ sys.exit(1)
     else:
         print("PASS human_only_files pauses L0 CORE.md and list-stripping edits even with consensus, while AGENTS.md merges")
 
+    # 29. Top-level tools/ manifests trigger governance gate end-to-end while nested src/tools/ paths do not
+    import importlib.machinery
+    import importlib.util
+
+    tools_repo = init_temp_git_repo()
+    tools_cfg = json.loads((tools_repo / ".agent-verify.json").read_text(encoding="utf-8"))
+    tools_cfg["zone"] = "autonomous"
+    (tools_repo / ".agent-verify.json").write_text(json.dumps(tools_cfg, indent=2), encoding="utf-8")
+    subprocess.run(["git", "add", ".agent-verify.json"], cwd=tools_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "autonomous"], cwd=tools_repo, check=True)
+    subprocess.run(["git", "checkout", "-q", "-b", "feat/tools-check"], cwd=tools_repo, check=True)
+    (tools_repo / "tools" / "demo").mkdir(parents=True)
+    (tools_repo / "tools" / "demo" / "manifest.yaml").write_text("name: demo\n", encoding="utf-8")
+    subprocess.run(["git", "add", "tools/demo/manifest.yaml"], cwd=tools_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add demo tool manifest"], cwd=tools_repo, check=True)
+    tools_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=tools_repo, text=True, capture_output=True, check=True
+    ).stdout.strip()
+
+    paf_loader = importlib.machinery.SourceFileLoader("paf_cli_mod", str(PAF_BIN))
+    paf_spec = importlib.util.spec_from_loader("paf_cli_mod", paf_loader)
+    assert paf_spec is not None
+    paf_mod = importlib.util.module_from_spec(paf_spec)
+    paf_loader.exec_module(paf_mod)
+
+    gov_hit = paf_mod._governance_files_touched(
+        tools_repo,
+        {"files": [{"path": "tools/demo/manifest.yaml"}], "changedFiles": 1, "headRefOid": tools_sha},
+        "main",
+    )
+    gov_miss = paf_mod._governance_files_touched(
+        tools_repo,
+        {"files": [{"path": "src/tools/helper.py"}], "changedFiles": 1, "headRefOid": tools_sha},
+        "main",
+    )
+    # Record local blind review receipt so the check isolates the governance consensus gate.
+    run_paf(
+        [
+            "record-review",
+            "--repo",
+            str(tools_repo),
+            "--verdict",
+            "approve",
+            "--reviewer",
+            "blind-subagent",
+            "--summary",
+            "blind ok",
+        ],
+        cwd=tools_repo,
+    )
+    # Without peer consensus (blind-only), tools/ manifest pauses at governance gate while nested src/tools/ does not.
+    tools_fix_no_cons = tools_repo / ".git" / "pr-tools-no-cons.json"
+    tools_fix_no_cons.write_text(
+        json.dumps(
+            {
+                "number": 291,
+                "url": "https://example.test/pr/291",
+                "state": "OPEN",
+                "headRefName": "feat/tools-check",
+                "baseRefName": "main",
+                "headRefOid": tools_sha,
+                "body": "plain body",
+                "comments": [],
+                "files": [{"path": "tools/demo/manifest.yaml"}],
+                "statusCheckRollup": [{"name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    tools_fix_nested = tools_repo / ".git" / "pr-tools-nested.json"
+    tools_fix_nested.write_text(
+        json.dumps(
+            {
+                "number": 293,
+                "url": "https://example.test/pr/293",
+                "state": "OPEN",
+                "headRefName": "feat/tools-check",
+                "baseRefName": "main",
+                "headRefOid": tools_sha,
+                "body": "plain body",
+                "comments": [],
+                "files": [{"path": "src/tools/helper.py"}],
+                "statusCheckRollup": [{"name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    tools_fix_cons = tools_repo / ".git" / "pr-tools-cons.json"
+    tools_fix_cons.write_text(
+        json.dumps(
+            {
+                "number": 292,
+                "url": "https://example.test/pr/292",
+                "state": "OPEN",
+                "headRefName": "feat/tools-check",
+                "baseRefName": "main",
+                "headRefOid": tools_sha,
+                "body": f'<!-- paf-consensus: {{"role":"author","model_family":"claude","head_sha":"{tools_sha}","round":1}} -->',
+                "comments": [
+                    {
+                        "body": f'<!-- paf-consensus: {{"role":"reviewer","model_family":"gemini","verdict":"approve","head_sha":"{tools_sha}","round":1}} -->'
+                    }
+                ],
+                "files": [{"path": "tools/demo/manifest.yaml"}],
+                "statusCheckRollup": [{"name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_tools_paused = run_paf(
+        ["ship", "--repo", str(tools_repo), "--pr-fixture", str(tools_fix_no_cons), "--dry-run"],
+        cwd=tools_repo,
+    )
+    r_tools_nested = run_paf(
+        ["ship", "--repo", str(tools_repo), "--pr-fixture", str(tools_fix_nested), "--dry-run"],
+        cwd=tools_repo,
+    )
+    r_tools_ready = run_paf(
+        ["ship", "--repo", str(tools_repo), "--pr-fixture", str(tools_fix_cons), "--dry-run"],
+        cwd=tools_repo,
+    )
+    if (
+        gov_hit != ["tools/demo/manifest.yaml"]
+        or gov_miss != []
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in (r_tools_paused.stdout + r_tools_paused.stderr)
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" in (r_tools_nested.stdout + r_tools_nested.stderr)
+        or "MERGE_READY" not in r_tools_nested.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" in (r_tools_ready.stdout + r_tools_ready.stderr)
+        or "MERGE_READY" not in r_tools_ready.stdout
+    ):
+        print(
+            "FAIL tools/ governance end-to-end gate: "
+            f"hit={gov_hit!r} miss={gov_miss!r} "
+            f"paused={(r_tools_paused.stdout + r_tools_paused.stderr).strip()!r} "
+            f"nested={(r_tools_nested.stdout + r_tools_nested.stderr).strip()!r} "
+            f"ready={(r_tools_ready.stdout + r_tools_ready.stderr).strip()!r}"
+        )
+        failures += 1
+    else:
+        print("PASS 29 top-level tools/ paths trigger governance gate end-to-end while nested src/tools/ do not")
+
     return 1 if failures else 0
 
 

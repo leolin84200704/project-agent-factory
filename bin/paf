@@ -209,7 +209,7 @@ def _resolve_staging_branches(cfg: dict[str, Any]) -> set[str]:
 GOVERNANCE_FILE_RE = re.compile(
     r"(^|/)(CORE\.md|AGENTS\.md|CLAUDE\.md|GEMINI\.md|WORK-LOOP\.md|PERMISSIONS\.md|FEEDBACK\.md|"
     r"\.agent-verify\.json|run-regression\.py|dune_lint\.py|paf_watcher\.py|model_router\.py)$|"
-    r"^bin/paf$|"
+    r"^bin/paf$|^tools/|"
     r"(^|/)(\.claude/settings[^/]*\.json|\.gemini/settings[^/]*\.json|\.gemini/config/|"
     r"\.github/workflows/[^/]+\.ya?ml|eval-tasks/[^/]+\.md|"
     r"profiles/|framework/harness/|"

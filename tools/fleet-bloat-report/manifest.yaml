@@ -1,0 +1,18 @@
+name: fleet-bloat-report
+description: Weekly read-only fleet health survey measuring remote bootstrap load, stale branches, dream freshness, and backlog depth across repositories.
+version: 1.0.0
+owner: project-agent-factory
+trigger: weekly Sunday 12:00 launchd schedule or manual CLI run
+entrypoint: framework/scripts/fleet-bloat-report.py
+tests:
+  - framework/scripts/tests/test_fleet_bloat_report.py
+inputs:
+  - git remotes across workspace repositories
+  - .agent-verify.json bootstrap ceilings
+outputs:
+  - markdown or JSON fleet health report and optional Telegram alert
+used_by:
+  - weekly fleet health launchd job
+  - Leo maintenance reviews
+reversibility: reversible
+limitations: Strictly read-only by design; flags bloat and drift without auto-deleting or editing repositories.

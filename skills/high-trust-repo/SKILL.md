@@ -1,6 +1,18 @@
 ---
 name: high-trust-repo
 description: Scaffold a brand-new personal repository or audit and slim an existing repository into a High-Trust Environment using the 6 structural criteria, machine-validated FEATURE_MAP.md, layered CI guardrails, initialized boot smoke tests, and dual-model PR consensus.
+version: 1.1.0
+owner: project-agent-factory
+trigger: creating a new product repository or slimming an existing repo to High-Trust standards
+inputs:
+  - target repository structure, runtime traffic, and .agent-verify.json
+outputs:
+  - High-Trust repo architecture, FEATURE_MAP.md, CI guardrails, and verified PR
+used_by:
+  - engineering agents
+  - meta-agent onboarding
+reversibility: semi-reversible
+limitations: Guarded company repositories remain audit-only until Leo explicitly approves PRs.
 ---
 
 # High-Trust Repository Architecture & Slimdown Skill

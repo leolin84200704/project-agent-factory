@@ -39,10 +39,12 @@
   },
   "commands": {
     "lint": [
-      "python3 framework/checks/bootstrap_budget.py --repo ."
+      "python3 framework/checks/bootstrap_budget.py --repo .",
+      "python3 framework/checks/validate_manifests.py --repo . --check-catalog"
     ],
     "unit_test": [
       "python3 framework/checks/tests/test_bootstrap_budget.py",
+      "python3 framework/checks/tests/test_validate_manifests.py",
       "python3 framework/harness/tests/test_harness_router.py",
       "python3 framework/scripts/tests/test_fleet_bloat_report.py",
       "bash framework/scripts/tests/install-fleet-report.test.sh",
@@ -64,7 +66,9 @@
     ],
     "post_merge_check": [
       "python3 framework/checks/bootstrap_budget.py --repo .",
+      "python3 framework/checks/validate_manifests.py --repo . --check-catalog",
       "python3 framework/checks/tests/test_bootstrap_budget.py",
+      "python3 framework/checks/tests/test_validate_manifests.py",
       "python3 framework/harness/tests/test_harness_router.py",
       "python3 framework/scripts/tests/test_fleet_bloat_report.py",
       "bash framework/scripts/tests/install-fleet-report.test.sh",

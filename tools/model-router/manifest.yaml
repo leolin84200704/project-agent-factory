@@ -1,0 +1,18 @@
+name: model-router
+description: Assess task or PR complexity and assign explicit planner, executor, and heterogeneous reviewer models and effort levels.
+version: 1.1.0
+owner: project-agent-factory
+trigger: paf select-model and every paf_watcher consensus round
+entrypoint: framework/scripts/model_router.py
+tests:
+  - framework/scripts/tests/test_model_router.py
+inputs:
+  - diff paths, line counts, story points, consensus round number, and author family
+outputs:
+  - structured four-role model and effort routing plan
+used_by:
+  - paf select-model
+  - paf_watcher.py
+  - factcheck.py
+reversibility: reversible
+limitations: Relies on benchmark table assumptions in framework/MODEL-BENCHMARK.md and must be updated when model lineups change.

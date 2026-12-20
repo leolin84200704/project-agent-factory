@@ -1,6 +1,18 @@
 ---
 name: verify
 description: Execute the declarative `.agent-verify.json` High-Trust verification contract (`paf verify`) and record a SHA-pinned Blind Adversarial Review receipt (`paf record-review`).
+version: 1.1.0
+owner: project-agent-factory
+trigger: verifying changes before opening or updating a pull request
+inputs:
+  - repository working tree and .agent-verify.json commands
+outputs:
+  - paf verify JSON/Markdown artifact and optional SHA-pinned review receipt
+used_by:
+  - engineering agents
+  - ship skill
+reversibility: reversible
+limitations: Local blind review receipts do not replace cross-model PR consensus on GitHub.
 ---
 
 # High-Trust Verification Skill (`paf verify`)

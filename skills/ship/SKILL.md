@@ -1,6 +1,20 @@
 ---
 name: ship
-description: Ship a verified feature branch through Cross-Model PR Consensus and the Two-Zone High-Trust loop (`paf ship` / `paf post-consensus` / `paf merge-consensus`): open PR, converge to heterogeneous model consensus, auto-merge with `--match-head-commit` upon consensus + green CI, verify post-merge health, and auto-revert on regression.
+description: >-
+  Ship a verified feature branch through Cross-Model PR Consensus and the Two-Zone High-Trust loop (`paf ship` / `paf post-consensus` / `paf merge-consensus`): open PR, converge to heterogeneous model consensus, auto-merge with `--match-head-commit` upon consensus + green CI, verify post-merge health, and auto-revert on regression.
+version: 2.0.0
+owner: project-agent-factory
+trigger: shipping a verified feature branch via paf ship --consensus
+inputs:
+  - clean feature branch with green paf verify
+  - .agent-verify.json trust zone config
+outputs:
+  - GitHub PR, dual-model SHA-pinned consensus, atomic merge, and post-merge verification
+used_by:
+  - engineering agents
+  - paf ship CLI
+reversibility: semi-reversible
+limitations: Autonomous merges apply only to autonomous repos and guarded staging allowlists; guarded main and human_only_files pause for Leo.
 ---
 
 # High-Trust Ship & Cross-Model Consensus Loop (`paf`)

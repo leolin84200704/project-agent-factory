@@ -1,0 +1,19 @@
+name: bootstrap-budget
+description: Enforce byte, CJK character, English word, and bilingual ratio ceilings on always-loaded session-start files.
+version: 1.1.0
+owner: project-agent-factory
+trigger: paf verify lint and CI gate
+entrypoint: framework/checks/bootstrap_budget.py
+tests:
+  - framework/checks/tests/test_bootstrap_budget.py
+inputs:
+  - .agent-verify.json bootstrap config
+  - git-tracked always-loaded markdown files
+outputs:
+  - pass/fail status with byte and word counts on stdout
+used_by:
+  - paf verify
+  - GitHub Actions CI
+  - fleet-bloat-report
+reversibility: reversible
+limitations: Checks tracked files only; untracked local scratch files are excluded by design.

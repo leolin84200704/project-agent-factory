@@ -1,6 +1,18 @@
 ---
 name: ticket-attachment-to-md
 description: Convert a Jira/ticket attachment to readable text. Use whenever a ticket has a downloaded attachment you need the content of — PDF, Excel (.xlsx/.xls), CSV, Word (.docx), or PowerPoint (.pptx) go through markitdown; image attachments (PNG/JPG/JPEG) are read directly. Trigger on "把這附件/PDF/excel 轉一下", "讀這張圖", or when a ticket references an attached file.
+version: 1.0.0
+owner: project-agent-factory
+trigger: converting ticket PDF, spreadsheet, document, or image attachments
+inputs:
+  - local downloaded attachment file path
+outputs:
+  - extracted markdown or text summary of attachment contents
+used_by:
+  - engineering agents
+  - personal agents
+reversibility: reversible
+limitations: Scanned image-only PDFs return empty text from markitdown and must fall back to visual page reads.
 ---
 
 # Ticket Attachment → Markdown / Text

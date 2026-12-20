@@ -1,0 +1,18 @@
+name: harness-router
+description: Deterministic SessionStart router selecting either personal or engineering L1 profile from instance.json for Claude Code and Antigravity.
+version: 1.0.0
+owner: project-agent-factory
+trigger: SessionStart hook in Claude Code and Antigravity
+entrypoint: framework/harness/session_start_router.py
+tests:
+  - framework/harness/tests/test_harness_router.py
+inputs:
+  - SessionStart JSON payload (cwd and workspacePaths)
+  - .agent-factory/instance.json
+outputs:
+  - harness-formatted startup file list JSON
+used_by:
+  - Claude Code SessionStart
+  - Antigravity SessionStart bridge
+reversibility: reversible
+limitations: Emits file path instructions only; does not read or summarize file contents.

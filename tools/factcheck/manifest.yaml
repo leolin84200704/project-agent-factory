@@ -1,0 +1,18 @@
+name: factcheck
+description: Execute statement+source+command verification receipts and tiered opposite-family model audits before outbound text or DB writes.
+version: 2.0.0
+owner: project-agent-factory
+trigger: paf factcheck --tier low|standard|high
+entrypoint: framework/scripts/factcheck.py
+tests:
+  - framework/scripts/tests/test_factcheck.py
+inputs:
+  - claims JSON file
+  - ground-truth CLI commands
+outputs:
+  - signed verification receipt JSON verified by require-factcheck-receipt.sh
+used_by:
+  - paf factcheck
+  - require-factcheck-receipt.sh hook
+reversibility: reversible
+limitations: Standard and high tiers require live external model CLI availability and consume metered quota.

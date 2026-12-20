@@ -1,0 +1,18 @@
+name: manifest-validator
+description: Validate Mets-style tool manifests and skill YAML frontmatter and check or regenerate framework/_catalog.md.
+version: 1.0.0
+owner: project-agent-factory
+trigger: paf verify lint and CI gate
+entrypoint: framework/checks/validate_manifests.py
+tests:
+  - framework/checks/tests/test_validate_manifests.py
+inputs:
+  - tools/*/manifest.yaml
+  - skills/*/SKILL.md
+outputs:
+  - validation report and auto-generated framework/_catalog.md
+used_by:
+  - paf verify
+  - GitHub Actions CI
+reversibility: reversible
+limitations: Parses a strict flat YAML subset with lists and block scalars rather than full arbitrary YAML anchors.
