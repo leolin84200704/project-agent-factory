@@ -335,6 +335,166 @@ def test_eval_py_compatibility() -> bool:
     return ok
 
 
+def test_bitemporal_valid_until_and_superseded_by() -> bool:
+    # 1. Code mode: superseded LTM and expired STM sink below active siblings and show explicit L2 markers.
+    code_root = pathlib.Path(tempfile.mkdtemp())
+    c_stm = code_root / "storage" / "short_term_memory"
+    c_ltm = code_root / "long-term-memory"
+    c_arc = code_root / "archive"
+    for d in (c_stm, c_ltm, c_arc):
+        d.mkdir(parents=True)
+
+    today_iso = date.today().isoformat()
+    (c_ltm / "old-policy.md").write_text(
+        "---\n"
+        "id: old-policy\n"
+        "type: ltm\n"
+        f"updated: {today_iso}\n"
+        "superseded_by: new-policy.md\n"
+        "summary: Legacy retry rule.\n"
+        "---\n\n# Old Policy Body Preserved\n",
+        encoding="utf-8",
+    )
+    (c_ltm / "new-policy.md").write_text(
+        "---\n"
+        "id: new-policy\n"
+        "type: ltm\n"
+        f"updated: {today_iso}\n"
+        "valid_until: 2099-12-31\n"
+        "summary: Active retry rule.\n"
+        "---\n\n# New Policy\n",
+        encoding="utf-8",
+    )
+    (c_stm / "expired-task.md").write_text(
+        "---\n"
+        "id: expired-task\n"
+        "type: stm\n"
+        f"updated: {today_iso}\n"
+        "valid_until: 2020-01-01\n"
+        "status: done\n"
+        "summary: Old vendor cutoff.\n"
+        "---\n\n# Expired\n",
+        encoding="utf-8",
+    )
+    (c_stm / "today-valid-task.md").write_text(
+        "---\n"
+        "id: today-valid-task\n"
+        "type: stm\n"
+        f"updated: {today_iso}\n"
+        f"valid_until: {today_iso}\n"
+        "status: active\n"
+        "summary: Valid through end of today.\n"
+        "---\n\n# Valid Today\n",
+        encoding="utf-8",
+    )
+    (c_stm / "frozen-expired.md").write_text(
+        "---\n"
+        "id: frozen-expired\n"
+        "type: stm\n"
+        f"updated: {today_iso}\n"
+        "valid_until: 2020-01-01\n"
+        "score_frozen: true\n"
+        "score: 0.77\n"
+        "status: active\n"
+        "summary: Pinned historical reference.\n"
+        "---\n\n# Frozen\n",
+        encoding="utf-8",
+    )
+    (c_stm / "bad-date-task.md").write_text(
+        "---\n"
+        "id: bad-date-task\n"
+        "type: stm\n"
+        f"updated: {today_iso}\n"
+        "valid_until: not-a-date\n"
+        "status: active\n"
+        "summary: Malformed valid_until degrades safely.\n"
+        "---\n\n# Bad Date\n",
+        encoding="utf-8",
+    )
+    ms.run_for_agent(code_root, write=True)
+    ltm_idx = (c_ltm / "_index.md").read_text(encoding="utf-8")
+    stm_idx = (c_stm / "_index.md").read_text(encoding="utf-8")
+    old_ltm_body = (c_ltm / "old-policy.md").read_text(encoding="utf-8")
+    old_meta = ms.read_frontmatter(c_ltm / "old-policy.md")
+    new_meta = ms.read_frontmatter(c_ltm / "new-policy.md")
+    frozen_meta = ms.read_frontmatter(c_stm / "frozen-expired.md")
+    expected_penalized = round(float(new_meta["score"]) * ms.STALE_TEMPORAL_FACTOR, 4)
+
+    # Verify datetime.date values (emitted when PyYAML parses unquoted ISO dates) and superseded_by precedence.
+    sc_date_obj, _ = ms.score_file(
+        c_stm / "expired-task.md",
+        {"type": "stm", "updated": date.today(), "valid_until": date(2020, 1, 1), "base_weight": 0.9},
+        0,
+        date.today(),
+    )
+    sc_active_obj, _ = ms.score_file(
+        c_stm / "expired-task.md",
+        {"type": "stm", "updated": date.today(), "valid_until": date(2099, 1, 1), "base_weight": 0.9},
+        0,
+        date.today(),
+    )
+    both_kind, both_val = ms.temporal_status(
+        {"superseded_by": "replacement.md", "valid_until": date(2020, 1, 1)},
+        date.today(),
+    )
+    today_kind, _ = ms.temporal_status({"valid_until": today_iso}, date.today())
+
+    pos_new_ltm = ltm_idx.find("new-policy")
+    pos_old_ltm = ltm_idx.find("old-policy")
+    code_ok = (
+        pos_new_ltm != -1
+        and pos_old_ltm != -1
+        and pos_new_ltm < pos_old_ltm
+        and abs(float(old_meta["score"]) - expected_penalized) <= 0.0002
+        and abs(sc_date_obj - round(sc_active_obj * ms.STALE_TEMPORAL_FACTOR, 4)) <= 0.0002
+        and (both_kind, both_val) == ("superseded", "replacement.md")
+        and today_kind is None
+        and float(frozen_meta["score"]) == 0.77
+        and "[SUPERSEDED -> new-policy.md]" in ltm_idx
+        and "| active (superseded) |" in ltm_idx
+        and "[EXPIRED" not in ltm_idx
+        and "[EXPIRED 2020-01-01]" in stm_idx
+        and "| done (expired) |" in stm_idx
+        and "| 0.77 | frozen-expired | [EXPIRED 2020-01-01]" in stm_idx
+        and "# Old Policy Body Preserved" in old_ltm_body
+        and "bad-date-task" in stm_idx
+        and f"[EXPIRED {today_iso}]" not in stm_idx
+    )
+
+    # 2. Personal mode: expired LTM ranks below active future-valid LTM and displays [EXPIRED ...] marker.
+    pers_root = pathlib.Path(tempfile.mkdtemp())
+    (pers_root / ".agent-factory").mkdir()
+    (pers_root / ".agent-factory" / "instance.json").write_text(
+        json.dumps({"index_style": "personal", "tier_dirs": {"stm": "short-term-memory", "ltm": "long-term-memory"}}),
+        encoding="utf-8",
+    )
+    p_ltm = pers_root / "long-term-memory"
+    (pers_root / "short-term-memory").mkdir()
+    p_ltm.mkdir()
+    (p_ltm / "active-rule.md").write_text(
+        f"---\ncategory: work\nupdated: {today_iso}\nvalid_until: 2099-01-01\nsummary: Current tax bracket.\n---\n\n# Active\n",
+        encoding="utf-8",
+    )
+    (p_ltm / "expired-rule.md").write_text(
+        f"---\ncategory: work\nupdated: {today_iso}\nvalid_until: 2021-04-15\nsummary: Prior tax bracket.\n---\n\n# Expired\n",
+        encoding="utf-8",
+    )
+    ms.run_for_agent(pers_root, write=True)
+    p_ltm_idx = (p_ltm / "_index.md").read_text(encoding="utf-8")
+    p_pos_active = p_ltm_idx.find("active-rule.md")
+    p_pos_expired = p_ltm_idx.find("expired-rule.md")
+    pers_ok = (
+        p_pos_active != -1
+        and p_pos_expired != -1
+        and p_pos_active < p_pos_expired
+        and "[EXPIRED 2021-04-15]" in p_ltm_idx
+    )
+
+    ok = code_ok and pers_ok
+    print(f"{'PASS' if ok else 'FAIL'} bi-temporal valid_until & superseded_by scoring and L2 annotations")
+    return ok
+
+
 def main() -> int:
     head = "---\nid: X\nscore: 0\n---\n"
     body = "# Heading\n\nbody text\n"
@@ -364,6 +524,7 @@ def main() -> int:
     results.append(test_personal_instance_clamping_and_journal())
     results.append(test_code_instance_and_no_yaml_fallback())
     results.append(test_eval_py_compatibility())
+    results.append(test_bitemporal_valid_until_and_superseded_by())
 
     print(f"\n{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1

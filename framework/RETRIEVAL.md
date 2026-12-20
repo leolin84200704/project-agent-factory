@@ -88,6 +88,13 @@ Memory pipelines die silently (real case: 2026-06-08 → 2026-07-01, three weeks
 - To pin a file's score against the formula (e.g. an archived reference the
   formula over-ranks): set `score_frozen: true` + the intended `score:` +
   a `note:` explaining why. The scoring script honors the pin.
+- **Bi-temporal L3 validity (`valid_until` / `superseded_by`)**: when a recorded
+  fact, policy, or decision expires or is replaced by a newer record, do NOT
+  silently erase the history. Add `valid_until: YYYY-MM-DD` or
+  `superseded_by: <replacement-file-or-id>` to the old file's frontmatter.
+  `memory_scoring.py` preserves the L3 body intact, marks the L2 `_index.md`
+  row with `[SUPERSEDED -> <target>]` / `[EXPIRED <date>]`, and applies a
+  `0.25x` score factor so stale entries sink below active records.
 
 ## Write-back protocol
 
