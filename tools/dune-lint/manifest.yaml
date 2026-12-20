@@ -1,6 +1,6 @@
 name: dune-lint
-description: Deterministic static checks enforcing English-only code files and High-Trust repository boundaries.
-version: 1.0.0
+description: Deterministic static checks enforcing English-only code, comment-bloat ceilings, syntax checks, and High-Trust repository boundaries.
+version: 1.1.0
 owner: project-agent-factory
 trigger: paf verify pre-push and CI gate
 entrypoint: framework/checks/dune_lint.py
@@ -10,7 +10,7 @@ inputs:
   - git-tracked source files
   - .agent-verify.json dune_lint config
 outputs:
-  - DUNE001-DUNE005 diagnostics and exit code
+  - DUNE001-DUNE006 diagnostics, --check-syntax report, and exit code
 used_by:
   - paf verify
   - paf lint-code

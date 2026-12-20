@@ -184,10 +184,11 @@ def check_rule_hygiene(repo: Path) -> tuple[bool, list[str]]:
 
             if in_frontmatter:
                 problems.append(f"{rel}: unclosed YAML frontmatter (missing closing '---')")
-            elif _is_pos_int(max_bullet) and bullet_count == 0:
-                problems.append(f"{rel}: guard inspected 0 bullets (empty or unparseable rule file)")
-            elif forbid_stories and inspected_lines == 0:
-                problems.append(f"{rel}: guard inspected 0 content lines")
+            else:
+                if (_is_pos_int(max_bullet) or _is_pos_int(enforced_max)) and bullet_count == 0:
+                    problems.append(f"{rel}: guard inspected 0 bullets (empty or unparseable rule file)")
+                if forbid_stories and inspected_lines == 0:
+                    problems.append(f"{rel}: guard inspected 0 content lines")
 
             max_sec_b = spec.get("max_section_bytes")
             if max_sec_b is not None:

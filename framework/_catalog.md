@@ -9,7 +9,7 @@
 |---|---|---|---|---|---|
 | `bootstrap-budget` | `1.1.0` | `reversible` | `framework/checks/bootstrap_budget.py` | paf verify lint and CI gate | paf verify, GitHub Actions CI, fleet-bloat-report |
 | `dream` | `1.0.0` | `semi-reversible` | `tools/dream/dream_engine.py` | nightly or manual instance memory consolidation via paf dream | paf dream CLI, framework/scripts/install-launchd.sh and run-dream.sh |
-| `dune-lint` | `1.0.0` | `reversible` | `framework/checks/dune_lint.py` | paf verify pre-push and CI gate | paf verify, paf lint-code, GitHub Actions CI |
+| `dune-lint` | `1.1.0` | `reversible` | `framework/checks/dune_lint.py` | paf verify pre-push and CI gate | paf verify, paf lint-code, GitHub Actions CI |
 | `factcheck` | `2.0.0` | `reversible` | `framework/scripts/factcheck.py` | paf factcheck --tier low\|standard\|high | paf factcheck, require-factcheck-receipt.sh hook |
 | `fleet-bloat-report` | `1.0.0` | `reversible` | `framework/scripts/fleet-bloat-report.py` | weekly Sunday 12:00 launchd schedule or manual CLI run | weekly fleet health launchd job, Leo maintenance reviews |
 | `harness-router` | `1.0.0` | `reversible` | `framework/harness/session_start_router.py` | SessionStart hook in Claude Code and Antigravity | Claude Code SessionStart, Antigravity SessionStart bridge |

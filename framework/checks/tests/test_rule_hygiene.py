@@ -157,6 +157,22 @@ class TestRuleHygiene(unittest.TestCase):
         self.assertEqual(r_miss.returncode, 1)
         self.assertIn("configured rule file missing", r_miss.stdout)
 
+        # Bullet-free file under enforced_by_max_chars (even without max_bullet_chars) fails loudly.
+        enf_only_cfg = json.loads(json.dumps(base_contract))
+        enf_only_cfg["rule_hygiene"]["file_limits"]["RULES.md"].pop("max_bullet_chars")
+        (repo / ".agent-verify.json").write_text(json.dumps(enf_only_cfg), encoding="utf-8")
+        (repo / "RULES.md").write_text("# Rules\n\nPlain table without bullet lines.\n", encoding="utf-8")
+        r_nobul = self._run(repo)
+        self.assertEqual(r_nobul.returncode, 1)
+        self.assertIn("guard inspected 0 bullets", r_nobul.stdout)
+
+        # Completely empty file under forbid_incident_narratives fails loudly.
+        (repo / "RULES.md").write_text("\n", encoding="utf-8")
+        r_empty = self._run(repo)
+        self.assertEqual(r_empty.returncode, 1)
+        self.assertIn("guard inspected 0 content lines", r_empty.stdout)
+        (repo / ".agent-verify.json").write_text(json.dumps(base_contract), encoding="utf-8")
+
         # Oversized section rejected.
         (repo / "RULES.md").write_text(
             "## Big\n" + "".join(f"- item {i} padding text\n" for i in range(12)),
@@ -206,6 +222,24 @@ class TestRuleHygiene(unittest.TestCase):
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
         self.assertIn("PAF_AUTONOMOUS=1", res.stderr)
 
+        # Autonomous loops are also blocked from weakening tests under framework/checks/tests/.
+        test_payload = json.dumps(
+            {
+                "session_id": "test-rule-hygiene-protect-tests",
+                "cwd": str(factory),
+                "tool_input": {"file_path": str(Path(__file__).resolve())},
+            }
+        )
+        res_t = subprocess.run(
+            ["bash", str(hook)],
+            input=test_payload,
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(res_t.returncode, 2, res_t.stdout + res_t.stderr)
+
         import importlib.machinery
         import importlib.util
 
@@ -241,6 +275,7 @@ class TestRuleHygiene(unittest.TestCase):
         sys.modules["pw_mod"] = pw_mod
         pw_spec.loader.exec_module(pw_mod)
         self.assertIsNotNone(pw_mod.FORBIDDEN_AUTO_EDIT_RE.search("framework/checks/rule_hygiene.py"))
+        self.assertIsNotNone(pw_mod.FORBIDDEN_AUTO_EDIT_RE.search("framework/checks/tests/test_rule_hygiene.py"))
 
 
 if __name__ == "__main__":

@@ -802,7 +802,9 @@ def check_syntax_repo(
             continue
         try:
             content = fpath.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError) as exc:
+            if fpath.suffix.lower() in {".py", ".sh", ".js"}:
+                errors.append(f"{rel_path}: unreadable UTF-8 code file ({exc})")
             continue
         first_line = content.splitlines()[0] if content else ""
         ext = _detect_effective_ext(fpath, first_line)

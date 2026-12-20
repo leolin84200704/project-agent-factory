@@ -117,7 +117,7 @@ then
   exit 2
 fi
 
-PROTECTED_RE='(/eval-tasks/[^/]+\.md$|/hooks/[^/]+\.sh$|/githooks/(pre-commit|pre-push|install\.sh|lib/[^/]+\.sh)$|/run-regression\.py$|/\.agent-verify\.json$|/\.github/workflows/[^/]+\.ya?ml$|/bin/paf$|/framework/checks/[^/]+\.py$|/dune_lint\.py$|/paf_watcher\.py$|/\.config/paf/consensus\.key$)'
+PROTECTED_RE='(/eval-tasks/[^/]+\.md$|/hooks/[^/]+\.sh$|/githooks/(pre-commit|pre-push|install\.sh|lib/[^/]+\.sh)$|/run-regression\.py$|/\.agent-verify\.json$|/\.github/workflows/[^/]+\.ya?ml$|/bin/paf$|/framework/checks/.*\.py$|/dune_lint\.py$|/paf_watcher\.py$|/\.config/paf/consensus\.key$)'
 echo "$ABS_FILE" | grep -qE "$PROTECTED_RE" || exit 0
 
 # New file -> allowed. What needs protection is mutation of existing assertions.
