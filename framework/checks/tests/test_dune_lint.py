@@ -326,9 +326,12 @@ def main() -> int:
         (syn_root / "bin" / "hook").write_text("#!/usr/bin/env bash\nif true; then\n", encoding="utf-8")
         ok_bad_sh, _, errs_bad_sh = dl.check_syntax_repo(syn_root, tracked_only=False)
         (syn_root / "bin" / "hook").write_text("#!/usr/bin/env bash\necho ok\n", encoding="utf-8")
-        # Broken Python and non-UTF-8 Python files must fail loudly (never silently skipped).
+        # Broken Python and non-UTF-8 Python/executable-extensionless files must fail loudly.
         (syn_root / "app.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
         (syn_root / "bad_utf8.py").write_bytes(b"\xff\xfe\x00\x00")
+        bad_exec = syn_root / "bin" / "bad_exec"
+        bad_exec.write_bytes(b"\xff\xfe\x00\x00")
+        bad_exec.chmod(0o755)
         ok_bad_py, _, errs_bad_py = dl.check_syntax_repo(syn_root, tracked_only=False)
         # Docs-only repo (0 code files) must fail loudly.
         empty_root = pathlib.Path(tempfile.mkdtemp())
@@ -340,6 +343,7 @@ def main() -> int:
             not ok_bad_py
             and any("app.py" in e and "python syntax error" in e for e in errs_bad_py)
             and any("bad_utf8.py" in e and "unreadable UTF-8" in e for e in errs_bad_py)
+            and any("bin/bad_exec" in e and "unreadable UTF-8" in e for e in errs_bad_py)
         )
         if not node_check_ok or not bash_check_ok or not py_check_ok or ok_bad_sh or not any("bin/hook" in e for e in errs_bad_sh) or ok_empty or not any("0 code files" in e for e in errs_empty):
             print(f"FAIL check_syntax_repo guards: no_node={(ok_no_node, counts_no_node, errs_no_node)} no_bash={(ok_no_bash, errs_no_bash)} bad_py={(ok_bad_py, errs_bad_py)} bad_sh={(ok_bad_sh, errs_bad_sh)} empty={(ok_empty, errs_empty)}")

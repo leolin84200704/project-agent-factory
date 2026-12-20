@@ -96,11 +96,12 @@ class TestRuleHygiene(unittest.TestCase):
         self.assertIn("forbidden legacy/duplicate file", r_forb.stdout)
         shutil.rmtree(repo / "legacy")
 
-        # Over-long bullet rejected.
-        (repo / "RULES.md").write_text("## Core\n- " + ("a" * 85) + "\n", encoding="utf-8")
-        r_bul = self._run(repo)
-        self.assertEqual(r_bul.returncode, 1)
-        self.assertIn("exceeds 80 chars", r_bul.stdout)
+        # Over-long bullet rejected across `- `, `* `, and numbered list forms.
+        for bad_item in ("- " + ("a" * 85), "* " + ("a" * 85), "1. " + ("a" * 85)):
+            (repo / "RULES.md").write_text("## Core\n" + bad_item + "\n", encoding="utf-8")
+            r_bul = self._run(repo)
+            self.assertEqual(r_bul.returncode, 1, f"expected reject for {bad_item[:10]!r}")
+            self.assertIn("exceeds 80 chars", r_bul.stdout)
 
         # Verbose enforced-by bullet rejected.
         (repo / "RULES.md").write_text(
@@ -239,6 +240,7 @@ class TestRuleHygiene(unittest.TestCase):
             check=False,
         )
         self.assertEqual(res_t.returncode, 2, res_t.stdout + res_t.stderr)
+        self.assertIn("PAF_AUTONOMOUS=1", res_t.stderr)
 
         import importlib.machinery
         import importlib.util

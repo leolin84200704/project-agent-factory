@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 EVAL_OUT = ROOT / "eval-output"
 EVAL_OUT.mkdir(exist_ok=True)
 
-# Dream archive rule (see dream.md Phase 3): completed + stale + low score.
+# Dream archive rule (see tools/dream/base_prompt.md Phase 3): completed + stale + low score.
 ARCHIVE_STALE_DAYS = 30
 ARCHIVE_SCORE_CEILING = 0.1
 

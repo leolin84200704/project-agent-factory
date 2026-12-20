@@ -803,7 +803,7 @@ def check_syntax_repo(
         try:
             content = fpath.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
-            if fpath.suffix.lower() in {".py", ".sh", ".js"}:
+            if fpath.suffix.lower() in {".py", ".sh", ".js"} or (fpath.suffix == "" and os.access(fpath, os.X_OK)):
                 errors.append(f"{rel_path}: unreadable UTF-8 code file ({exc})")
             continue
         first_line = content.splitlines()[0] if content else ""

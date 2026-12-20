@@ -27,6 +27,7 @@ GIT_LOCAL_ENV_VARS = (
     "GIT_PREFIX",
 )
 ENFORCED_BY_RE = re.compile(r"\benforced-by\s*:", re.IGNORECASE)
+LIST_ITEM_RE = re.compile(r"^(?:[-*]|\d+\.)\s+")
 INCIDENT_STORY_RES = (
     re.compile(r"\u771f\u5be6\u6848\u4f8b|\u771f\u5be6\u4e8b\u6545|\u7576\u65e5\u5be6\u4f8b|\u5be6\u6e2c"),
     re.compile(r"(?<![0-9A-Za-z_-])(?:VP-\d+|PR\s*#\d+)(?![0-9A-Za-z_-])"),
@@ -168,7 +169,7 @@ def check_rule_hygiene(repo: Path) -> tuple[bool, list[str]]:
                                 "is forbidden inside active rules (leave history in git/PRs)"
                             )
                             break
-                if line.startswith("## ") or not line.lstrip().startswith("- "):
+                if line.startswith("## ") or not LIST_ITEM_RE.match(line.lstrip()):
                     continue
                 bullet_count += 1
                 if _is_pos_int(max_bullet) and len(stripped) > max_bullet:
