@@ -23,7 +23,7 @@ ALLOWED_REVERSIBILITY = ("reversible", "semi-reversible", "irreversible")
 KEY_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(?:\s*(.*))?$")
 MAX_TOOL_DESCRIPTION_CHARS = 360
 MAX_SKILL_DESCRIPTION_CHARS = 1024
-YAML_LEADING_INDICATORS = ("{", "}", "*", "&", "%", "`", "!", "?", "@", ",")
+YAML_LEADING_INDICATORS = ("{", "}", "]", "|", ">", "*", "&", "%", "`", "!", "?", "@", ",")
 
 COMMON_STRING_FIELDS = ("name", "description", "version", "owner", "reversibility")
 COMMON_LIST_FIELDS = ("inputs", "outputs", "used_by")
@@ -36,7 +36,29 @@ class ManifestParseError(ValueError):
 
 def _is_quoted(raw: str) -> bool:
     s = raw.strip()
-    return len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'"))
+    if len(s) < 2 or s[0] not in ('"', "'"):
+        return False
+    quote = s[0]
+    i = 1
+    n = len(s)
+    if quote == '"':
+        while i < n:
+            ch = s[i]
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                return i == n - 1
+            i += 1
+        return False
+    while i < n:
+        if s[i] == "'":
+            if i + 1 < n and s[i + 1] == "'":
+                i += 2
+                continue
+            return i == n - 1
+        i += 1
+    return False
 
 
 def _unquote(raw: str) -> str:
@@ -56,8 +78,8 @@ def _parse_scalar_value(raw: str, line_no: int) -> str:
     if _is_quoted(s):
         return _unquote(s)
     if s and s[0] in ("'", '"'):
-        raise ManifestParseError(f"line {line_no}: unterminated quoted scalar")
-    if s and s[0] in YAML_LEADING_INDICATORS:
+        raise ManifestParseError(f"line {line_no}: unterminated or malformed quoted scalar")
+    if s and (s[0] in YAML_LEADING_INDICATORS or s == "-" or s.startswith("- ")):
         raise ManifestParseError(
             f"line {line_no}: unquoted scalar starts with YAML indicator '{s[0]}'; quote it or use '>-'"
         )
@@ -79,37 +101,49 @@ def _parse_inline_list(raw: str, line_no: int) -> list[str]:
     items: list[str] = []
     buf: list[str] = []
     quote: str | None = None
-    escaped = False
-    for ch in inner:
-        if escaped:
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if quote == '"':
             buf.append(ch)
-            escaped = False
-            continue
-        if ch == "\\" and quote == '"':
-            buf.append(ch)
-            escaped = True
-            continue
-        if quote is not None:
-            buf.append(ch)
-            if ch == quote:
+            if ch == "\\" and i + 1 < n:
+                buf.append(inner[i + 1])
+                i += 2
+                continue
+            if ch == '"':
                 quote = None
+            i += 1
+            continue
+        if quote == "'":
+            buf.append(ch)
+            if ch == "'":
+                if i + 1 < n and inner[i + 1] == "'":
+                    buf.append(inner[i + 1])
+                    i += 2
+                    continue
+                quote = None
+            i += 1
             continue
         if ch in ('"', "'"):
             quote = ch
             buf.append(ch)
+            i += 1
             continue
         if ch == ",":
-            token = _unquote("".join(buf))
-            if token:
-                items.append(token)
+            token_raw = "".join(buf).strip()
+            if token_raw:
+                items.append(_parse_scalar_value(token_raw, line_no))
             buf = []
+            i += 1
             continue
         buf.append(ch)
+        i += 1
     if quote is not None:
         raise ManifestParseError(f"line {line_no}: unterminated quote in inline list")
-    tail = _unquote("".join(buf))
-    if tail:
-        items.append(tail)
+    tail_raw = "".join(buf).strip()
+    if tail_raw:
+        items.append(_parse_scalar_value(tail_raw, line_no))
     return items
 
 

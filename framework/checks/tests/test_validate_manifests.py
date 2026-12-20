@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -188,10 +189,9 @@ class TestValidateManifests(unittest.TestCase):
                 self.assertEqual(res.returncode, 1, f"expected failure when dropping skill field {field}")
                 self.assertIn(f"'{field}'", res.stdout)
 
-    def test_description_limits_semver_missing_files_and_fences(self) -> None:
-        repo = self._init_sample_repo()
-
+    def test_description_length_boundaries(self) -> None:
         # Tool description passes at exact 360-char boundary and fails at 361.
+        repo = self._init_sample_repo()
         at_tool_limit = render_tool_manifest().replace(
             "description: Demo tool description.",
             "description: " + ("x" * 360),
@@ -210,7 +210,7 @@ class TestValidateManifests(unittest.TestCase):
         self.assertIn("exceeds 360 chars", r_tool_len.stdout)
 
         # Skill description preserves rich trigger phrases up to exact 1024-char boundary, fails at 1025.
-        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(render_tool_manifest(), encoding="utf-8")
+        repo = self._init_sample_repo()
         (repo / "skills" / "demo-skill" / "SKILL.md").write_text(
             render_skill_md(description="a" * 1024), encoding="utf-8"
         )
@@ -224,8 +224,8 @@ class TestValidateManifests(unittest.TestCase):
         self.assertEqual(r_skill_len.returncode, 1)
         self.assertIn("exceeds 1024 chars", r_skill_len.stdout)
 
-        # Type enforcement: list fields reject scalar strings; trigger rejects empty list.
-        (repo / "skills" / "demo-skill" / "SKILL.md").write_text(render_skill_md(), encoding="utf-8")
+    def test_field_type_enforcement(self) -> None:
+        repo = self._init_sample_repo()
         scalar_inputs = render_tool_manifest().replace(
             "inputs:\n  - sample input",
             "inputs: single scalar string",
@@ -235,98 +235,136 @@ class TestValidateManifests(unittest.TestCase):
         self.assertEqual(r_scalar_list.returncode, 1)
         self.assertIn("'inputs' must be a non-empty list", r_scalar_list.stdout)
 
+        repo = self._init_sample_repo()
         empty_trigger = render_tool_manifest().replace("trigger: manual CLI run", "trigger: []")
         (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(empty_trigger, encoding="utf-8")
         r_empty_trig = self._run(repo)
         self.assertEqual(r_empty_trig.returncode, 1)
         self.assertIn("'trigger' must be a non-empty string or list", r_empty_trig.stdout)
 
-        # Real-YAML incompatible unquoted scalars fail; quoted and folded block scalars pass.
-        for bad_val, expected_err in (
+    def test_scalar_quoting_unterminated_and_yaml_indicators(self) -> None:
+        bad_scalars = (
+            ('"a" or "b"', "unterminated or malformed quoted scalar"),
+            ('"work loop {ticket_id}" or "run {ticket_id}"', "unterminated or malformed quoted scalar"),
+            ("'a' or 'b'", "unterminated or malformed quoted scalar"),
+            ('"unterminated', "unterminated or malformed quoted scalar"),
+            ("'unterminated", "unterminated or malformed quoted scalar"),
+            ('"escaped_end\\"', "unterminated or malformed quoted scalar"),
             ("foo (bar): baz", "contains ': ' or trailing ':'"),
             ("trailing colon:", "contains ': ' or trailing ':'"),
             ("value with # trailing comment", "YAML comment marker '#'"),
             ("{inline: map}", "starts with YAML indicator"),
             ("*alias_ref", "starts with YAML indicator"),
-        ):
-            with self.subTest(bad_unquoted_scalar=bad_val):
+            ("|foo", "starts with YAML indicator"),
+            (">bar", "starts with YAML indicator"),
+            ("]leading", "starts with YAML indicator"),
+            ("- item", "starts with YAML indicator"),
+            ("-", "starts with YAML indicator"),
+        )
+        for bad_val, expected_err in bad_scalars:
+            with self.subTest(bad_scalar=bad_val):
+                repo = self._init_sample_repo()
                 bad_yaml = render_tool_manifest().replace(
                     "description: Demo tool description.",
                     f"description: {bad_val}",
                 )
                 (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(bad_yaml, encoding="utf-8")
-                r_bad_yaml = self._run(repo)
-                self.assertEqual(r_bad_yaml.returncode, 1, f"expected reject for {bad_val!r}")
-                self.assertIn(expected_err, r_bad_yaml.stdout)
+                res = self._run(repo)
+                self.assertEqual(res.returncode, 1, f"expected reject for {bad_val!r}")
+                self.assertIn(expected_err, res.stdout)
 
-        quoted_colon = render_tool_manifest().replace(
-            "description: Demo tool description.",
-            'description: "foo (bar): baz # ok when quoted"',
+        bad_inline_lists = (
+            ('["a" or "b", "c"]', "unterminated or malformed quoted scalar"),
+            ("['a' or 'b']", "unterminated or malformed quoted scalar"),
+            ('["unterminated]', "unterminated quote in inline list"),
+            ("['unterminated]", "unterminated quote in inline list"),
+            ("[foo: bar]", "contains ': ' or trailing ':'"),
         )
-        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(quoted_colon, encoding="utf-8")
-        r_quoted_ok = self._run(repo)
-        self.assertEqual(r_quoted_ok.returncode, 0, r_quoted_ok.stdout)
+        for bad_list, expected_err in bad_inline_lists:
+            with self.subTest(bad_inline_list=bad_list):
+                repo = self._init_sample_repo()
+                bad_yaml = render_tool_manifest().replace(
+                    "trigger: manual CLI run",
+                    f"trigger: {bad_list}",
+                )
+                (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(bad_yaml, encoding="utf-8")
+                res = self._run(repo)
+                self.assertEqual(res.returncode, 1, f"expected reject for {bad_list!r}")
+                self.assertIn(expected_err, res.stdout)
 
-        folded_colon = render_tool_manifest().replace(
-            "description: Demo tool description.",
-            "description: >-\n  foo (bar): baz # ok in folded block scalar",
+        valid_overrides = (
+            ("description: Demo tool description.", 'description: "foo (bar): baz # ok when quoted"'),
+            ("description: Demo tool description.", 'description: "escaped \\"quote\\" ok"'),
+            ("description: Demo tool description.", "description: 'it''s ok'"),
+            (
+                "description: Demo tool description.",
+                "description: >-\n  foo (bar): baz # ok in folded block scalar",
+            ),
+            ("trigger: manual CLI run", 'trigger: ["a: b", \'it\'\'s, ok\']'),
         )
-        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(folded_colon, encoding="utf-8")
-        r_folded_ok = self._run(repo)
-        self.assertEqual(r_folded_ok.returncode, 0, r_folded_ok.stdout)
+        for old_line, new_line in valid_overrides:
+            with self.subTest(valid_override=new_line):
+                repo = self._init_sample_repo()
+                ok_yaml = render_tool_manifest().replace(old_line, new_line)
+                (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(ok_yaml, encoding="utf-8")
+                res = self._run(repo)
+                self.assertEqual(res.returncode, 0, res.stdout)
 
-        # Path traversal and absolute entrypoints are rejected even outside git.
-        non_git = self.tmp / "non-git-repo"
-        shutil.copytree(repo, non_git, ignore=shutil.ignore_patterns(".git"))
+    def test_path_traversal_and_absolute_paths_rejected_in_git_and_non_git(self) -> None:
         outside = self.tmp / "outside.py"
         outside.write_text("print('escape')\n", encoding="utf-8")
-        trav_manifest = render_tool_manifest().replace(
-            "entrypoint: tools/demo-tool/run.py",
-            "entrypoint: ../outside.py",
-        )
-        (non_git / "tools" / "demo-tool" / "manifest.yaml").write_text(trav_manifest, encoding="utf-8")
-        r_trav = self._run(non_git)
-        self.assertEqual(r_trav.returncode, 1)
-        self.assertIn("relative path inside the repository", r_trav.stdout)
 
-        abs_manifest = render_tool_manifest().replace(
-            "entrypoint: tools/demo-tool/run.py",
-            f"entrypoint: {outside}",
-        )
-        (non_git / "tools" / "demo-tool" / "manifest.yaml").write_text(abs_manifest, encoding="utf-8")
-        r_abs = self._run(non_git)
-        self.assertEqual(r_abs.returncode, 1)
-        self.assertIn("relative path inside the repository", r_abs.stdout)
+        for mode in ("git", "non-git"):
+            for bad_ep in ("../outside.py", str(outside)):
+                with self.subTest(mode=mode, entrypoint=bad_ep):
+                    repo = self._init_sample_repo()
+                    target = repo
+                    if mode == "non-git":
+                        target = self.tmp / f"non-git-{abs(hash(bad_ep))}"
+                        if target.exists():
+                            shutil.rmtree(target)
+                        shutil.copytree(repo, target, ignore=shutil.ignore_patterns(".git"))
+                    bad_manifest = render_tool_manifest().replace(
+                        "entrypoint: tools/demo-tool/run.py",
+                        f"entrypoint: {bad_ep}",
+                    )
+                    (target / "tools" / "demo-tool" / "manifest.yaml").write_text(bad_manifest, encoding="utf-8")
+                    res = self._run(target)
+                    self.assertEqual(res.returncode, 1)
+                    self.assertIn("relative path inside the repository", res.stdout)
 
-        # Malformed semver fails.
-        (repo / "skills" / "demo-skill" / "SKILL.md").write_text(render_skill_md(), encoding="utf-8")
-        bad_ver = render_tool_manifest().replace("version: 1.0.0", "version: v1")
-        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(bad_ver, encoding="utf-8")
-        r_ver = self._run(repo)
-        self.assertEqual(r_ver.returncode, 1)
-        self.assertIn("must match X.Y or X.Y.Z", r_ver.stdout)
+    def test_semver_orphan_dir_fences_and_non_utf8(self) -> None:
+        with self.subTest(case="malformed_semver"):
+            repo = self._init_sample_repo()
+            bad_ver = render_tool_manifest().replace("version: 1.0.0", "version: v1")
+            (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(bad_ver, encoding="utf-8")
+            r_ver = self._run(repo)
+            self.assertEqual(r_ver.returncode, 1)
+            self.assertIn("must match X.Y or X.Y.Z", r_ver.stdout)
 
-        # Missing manifest.yaml inside a tools/<name>/ directory fails.
-        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(render_tool_manifest(), encoding="utf-8")
-        (repo / "tools" / "orphan-tool").mkdir()
-        r_orphan = self._run(repo)
-        self.assertEqual(r_orphan.returncode, 1)
-        self.assertIn("tools/orphan-tool: missing manifest.yaml", r_orphan.stdout)
-        shutil.rmtree(repo / "tools" / "orphan-tool")
+        with self.subTest(case="orphan_tool_dir"):
+            repo = self._init_sample_repo()
+            (repo / "tools" / "orphan-tool").mkdir()
+            r_orphan = self._run(repo)
+            self.assertEqual(r_orphan.returncode, 1)
+            self.assertIn("tools/orphan-tool: missing manifest.yaml", r_orphan.stdout)
 
-        # SKILL.md without line-1 '---' fence fails.
-        (repo / "skills" / "demo-skill" / "SKILL.md").write_text("# Heading first\n---\nname: demo-skill\n---\n", encoding="utf-8")
-        r_fence = self._run(repo)
-        self.assertEqual(r_fence.returncode, 1)
-        self.assertIn("line 1", r_fence.stdout)
+        with self.subTest(case="missing_line1_fence"):
+            repo = self._init_sample_repo()
+            (repo / "skills" / "demo-skill" / "SKILL.md").write_text(
+                "# Heading first\n---\nname: demo-skill\n---\n", encoding="utf-8"
+            )
+            r_fence = self._run(repo)
+            self.assertEqual(r_fence.returncode, 1)
+            self.assertIn("line 1", r_fence.stdout)
 
-        # Non-UTF-8 manifest bytes report a clean [manifest] error instead of a traceback.
-        (repo / "skills" / "demo-skill" / "SKILL.md").write_text(render_skill_md(), encoding="utf-8")
-        (repo / "tools" / "demo-tool" / "manifest.yaml").write_bytes(b"\xff\xfeinvalid")
-        r_bin = self._run(repo)
-        self.assertEqual(r_bin.returncode, 1)
-        self.assertIn("[manifest] tools/demo-tool/manifest.yaml:", r_bin.stdout)
-        self.assertNotIn("Traceback", r_bin.stderr)
+        with self.subTest(case="non_utf8_bytes"):
+            repo = self._init_sample_repo()
+            (repo / "tools" / "demo-tool" / "manifest.yaml").write_bytes(b"\xff\xfeinvalid")
+            r_bin = self._run(repo)
+            self.assertEqual(r_bin.returncode, 1)
+            self.assertIn("[manifest] tools/demo-tool/manifest.yaml:", r_bin.stdout)
+            self.assertNotIn("Traceback", r_bin.stderr)
 
     def test_rejects_broken_indented_scalar_and_duplicate_keys(self) -> None:
         repo = self._init_sample_repo()
@@ -382,6 +420,37 @@ class TestValidateManifests(unittest.TestCase):
         catalog_text = (FACTORY_ROOT / "framework" / "_catalog.md").read_text(encoding="utf-8")
         self.assertIn("| `manifest-validator` | `1.0.0` | `reversible` | `framework/checks/validate_manifests.py` |", catalog_text)
         self.assertIn("| `ticket-requirements-clarify` | `1.0.0` | `reversible` | `skills/ticket-requirements-clarify/SKILL.md` |", catalog_text)
+
+    def test_real_manifests_agree_with_pyyaml(self) -> None:
+        try:
+            import yaml  # type: ignore[import-untyped]
+        except ImportError:
+            self.skipTest("PyYAML is not installed")
+
+        spec = importlib.util.spec_from_file_location("validate_manifests_mod", CHECK)
+        self.assertIsNotNone(spec)
+        assert spec is not None and spec.loader is not None
+        vm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vm)
+
+        tool_manifests = sorted((FACTORY_ROOT / "tools").glob("*/manifest.yaml"))
+        self.assertGreater(len(tool_manifests), 0)
+        for mf in tool_manifests:
+            with self.subTest(manifest=mf.relative_to(FACTORY_ROOT).as_posix()):
+                text = mf.read_text(encoding="utf-8")
+                self.assertEqual(vm.parse_simple_yaml(text), yaml.safe_load(text))
+
+        skill_files = sorted((FACTORY_ROOT / "skills").glob("*/SKILL.md"))
+        self.assertGreater(len(skill_files), 0)
+        for sk in skill_files:
+            with self.subTest(skill=sk.relative_to(FACTORY_ROOT).as_posix()):
+                text = sk.read_text(encoding="utf-8")
+                lines = text.splitlines()
+                self.assertGreaterEqual(len(lines), 3)
+                self.assertEqual(lines[0].strip(), "---")
+                end_idx = next(idx for idx in range(1, len(lines)) if lines[idx].strip() == "---")
+                fm_text = "\n".join(lines[1:end_idx])
+                self.assertEqual(vm.extract_frontmatter(text), yaml.safe_load(fm_text))
 
 
 if __name__ == "__main__":
