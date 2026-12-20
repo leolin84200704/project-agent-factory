@@ -152,6 +152,18 @@ class TestValidateManifests(unittest.TestCase):
         r_both = self._run(repo, "--write-catalog", "--check-catalog")
         self.assertNotEqual(r_both.returncode, 0)
 
+        # --write-catalog must not overwrite existing _catalog.md when validation fails.
+        (repo / "framework" / "_catalog.md").write_text(catalog_text, encoding="utf-8")
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(
+            render_tool_manifest(drop="owner"), encoding="utf-8"
+        )
+        r_fail_write = self._run(repo, "--write-catalog")
+        self.assertEqual(r_fail_write.returncode, 1)
+        self.assertEqual(
+            (repo / "framework" / "_catalog.md").read_text(encoding="utf-8"),
+            catalog_text,
+        )
+
     def test_dropping_each_required_tool_field_fails(self) -> None:
         required_tool_fields = [key for key, _ in tool_fields()]
         for field in required_tool_fields:
@@ -179,7 +191,15 @@ class TestValidateManifests(unittest.TestCase):
     def test_description_limits_semver_missing_files_and_fences(self) -> None:
         repo = self._init_sample_repo()
 
-        # Tool description > 360 chars fails.
+        # Tool description passes at exact 360-char boundary and fails at 361.
+        at_tool_limit = render_tool_manifest().replace(
+            "description: Demo tool description.",
+            "description: " + ("x" * 360),
+        )
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(at_tool_limit, encoding="utf-8")
+        r_tool_at = self._run(repo)
+        self.assertEqual(r_tool_at.returncode, 0, r_tool_at.stdout)
+
         long_tool = render_tool_manifest().replace(
             "description: Demo tool description.",
             "description: " + ("x" * 361),
@@ -189,10 +209,10 @@ class TestValidateManifests(unittest.TestCase):
         self.assertEqual(r_tool_len.returncode, 1)
         self.assertIn("exceeds 360 chars", r_tool_len.stdout)
 
-        # Skill description preserves rich trigger phrases up to 1024 chars, fails at 1025.
+        # Skill description preserves rich trigger phrases up to exact 1024-char boundary, fails at 1025.
         (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(render_tool_manifest(), encoding="utf-8")
         (repo / "skills" / "demo-skill" / "SKILL.md").write_text(
-            render_skill_md(description="a" * 600), encoding="utf-8"
+            render_skill_md(description="a" * 1024), encoding="utf-8"
         )
         r_skill_ok = self._run(repo)
         self.assertEqual(r_skill_ok.returncode, 0, r_skill_ok.stdout)
@@ -203,6 +223,80 @@ class TestValidateManifests(unittest.TestCase):
         r_skill_len = self._run(repo)
         self.assertEqual(r_skill_len.returncode, 1)
         self.assertIn("exceeds 1024 chars", r_skill_len.stdout)
+
+        # Type enforcement: list fields reject scalar strings; trigger rejects empty list.
+        (repo / "skills" / "demo-skill" / "SKILL.md").write_text(render_skill_md(), encoding="utf-8")
+        scalar_inputs = render_tool_manifest().replace(
+            "inputs:\n  - sample input",
+            "inputs: single scalar string",
+        )
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(scalar_inputs, encoding="utf-8")
+        r_scalar_list = self._run(repo)
+        self.assertEqual(r_scalar_list.returncode, 1)
+        self.assertIn("'inputs' must be a non-empty list", r_scalar_list.stdout)
+
+        empty_trigger = render_tool_manifest().replace("trigger: manual CLI run", "trigger: []")
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(empty_trigger, encoding="utf-8")
+        r_empty_trig = self._run(repo)
+        self.assertEqual(r_empty_trig.returncode, 1)
+        self.assertIn("'trigger' must be a non-empty string or list", r_empty_trig.stdout)
+
+        # Real-YAML incompatible unquoted scalars fail; quoted and folded block scalars pass.
+        for bad_val, expected_err in (
+            ("foo (bar): baz", "contains ': ' or trailing ':'"),
+            ("trailing colon:", "contains ': ' or trailing ':'"),
+            ("value with # trailing comment", "YAML comment marker '#'"),
+            ("{inline: map}", "starts with YAML indicator"),
+            ("*alias_ref", "starts with YAML indicator"),
+        ):
+            with self.subTest(bad_unquoted_scalar=bad_val):
+                bad_yaml = render_tool_manifest().replace(
+                    "description: Demo tool description.",
+                    f"description: {bad_val}",
+                )
+                (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(bad_yaml, encoding="utf-8")
+                r_bad_yaml = self._run(repo)
+                self.assertEqual(r_bad_yaml.returncode, 1, f"expected reject for {bad_val!r}")
+                self.assertIn(expected_err, r_bad_yaml.stdout)
+
+        quoted_colon = render_tool_manifest().replace(
+            "description: Demo tool description.",
+            'description: "foo (bar): baz # ok when quoted"',
+        )
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(quoted_colon, encoding="utf-8")
+        r_quoted_ok = self._run(repo)
+        self.assertEqual(r_quoted_ok.returncode, 0, r_quoted_ok.stdout)
+
+        folded_colon = render_tool_manifest().replace(
+            "description: Demo tool description.",
+            "description: >-\n  foo (bar): baz # ok in folded block scalar",
+        )
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(folded_colon, encoding="utf-8")
+        r_folded_ok = self._run(repo)
+        self.assertEqual(r_folded_ok.returncode, 0, r_folded_ok.stdout)
+
+        # Path traversal and absolute entrypoints are rejected even outside git.
+        non_git = self.tmp / "non-git-repo"
+        shutil.copytree(repo, non_git, ignore=shutil.ignore_patterns(".git"))
+        outside = self.tmp / "outside.py"
+        outside.write_text("print('escape')\n", encoding="utf-8")
+        trav_manifest = render_tool_manifest().replace(
+            "entrypoint: tools/demo-tool/run.py",
+            "entrypoint: ../outside.py",
+        )
+        (non_git / "tools" / "demo-tool" / "manifest.yaml").write_text(trav_manifest, encoding="utf-8")
+        r_trav = self._run(non_git)
+        self.assertEqual(r_trav.returncode, 1)
+        self.assertIn("relative path inside the repository", r_trav.stdout)
+
+        abs_manifest = render_tool_manifest().replace(
+            "entrypoint: tools/demo-tool/run.py",
+            f"entrypoint: {outside}",
+        )
+        (non_git / "tools" / "demo-tool" / "manifest.yaml").write_text(abs_manifest, encoding="utf-8")
+        r_abs = self._run(non_git)
+        self.assertEqual(r_abs.returncode, 1)
+        self.assertIn("relative path inside the repository", r_abs.stdout)
 
         # Malformed semver fails.
         (repo / "skills" / "demo-skill" / "SKILL.md").write_text(render_skill_md(), encoding="utf-8")

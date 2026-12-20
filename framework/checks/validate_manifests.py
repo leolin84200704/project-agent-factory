@@ -23,6 +23,7 @@ ALLOWED_REVERSIBILITY = ("reversible", "semi-reversible", "irreversible")
 KEY_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(?:\s*(.*))?$")
 MAX_TOOL_DESCRIPTION_CHARS = 360
 MAX_SKILL_DESCRIPTION_CHARS = 1024
+YAML_LEADING_INDICATORS = ("{", "}", "*", "&", "%", "`", "!", "?", "@", ",")
 
 COMMON_STRING_FIELDS = ("name", "description", "version", "owner", "reversibility")
 COMMON_LIST_FIELDS = ("inputs", "outputs", "used_by")
@@ -33,13 +34,41 @@ class ManifestParseError(ValueError):
     """Raised when a YAML manifest or frontmatter block is structurally invalid."""
 
 
+def _is_quoted(raw: str) -> bool:
+    s = raw.strip()
+    return len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'"))
+
+
 def _unquote(raw: str) -> str:
     s = raw.strip()
-    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")):
+    if _is_quoted(s):
         inner = s[1:-1]
         if s[0] == '"':
             inner = inner.replace('\\"', '"').replace("\\\\", "\\")
+        elif s[0] == "'":
+            inner = inner.replace("''", "'")
         return inner
+    return s
+
+
+def _parse_scalar_value(raw: str, line_no: int) -> str:
+    s = raw.strip()
+    if _is_quoted(s):
+        return _unquote(s)
+    if s and s[0] in ("'", '"'):
+        raise ManifestParseError(f"line {line_no}: unterminated quoted scalar")
+    if s and s[0] in YAML_LEADING_INDICATORS:
+        raise ManifestParseError(
+            f"line {line_no}: unquoted scalar starts with YAML indicator '{s[0]}'; quote it or use '>-'"
+        )
+    if ": " in s or s.endswith(":"):
+        raise ManifestParseError(
+            f"line {line_no}: unquoted scalar contains ': ' or trailing ':'; quote it or use '>-'"
+        )
+    if " #" in s or s.startswith("#"):
+        raise ManifestParseError(
+            f"line {line_no}: unquoted scalar contains YAML comment marker '#'; quote it or remove comment"
+        )
     return s
 
 
@@ -165,7 +194,7 @@ def parse_simple_yaml(text: str) -> dict[str, Any]:
                     raise ManifestParseError(
                         f"line {i + 1}: expected '- <item>' list entry under '{key}', got '{item_text}'"
                     )
-                items.append(_unquote(item_text[2:]))
+                items.append(_parse_scalar_value(item_text[2:], i + 1))
                 i += 1
             data[key] = items
             continue
@@ -176,7 +205,7 @@ def parse_simple_yaml(text: str) -> dict[str, Any]:
                 raise ManifestParseError(f"line {i + 1}: unterminated inline list under '{key}'")
             data[key] = _parse_inline_list(val_raw, i + 1)
         else:
-            data[key] = _unquote(val_raw)
+            data[key] = _parse_scalar_value(val_raw, i + 1)
         i += 1
         while i < n and (not lines[i].strip() or lines[i].strip().startswith("#")):
             i += 1
@@ -230,6 +259,19 @@ def _as_str_or_list(val: Any) -> list[str] | None:
     if isinstance(val, str) and val.strip():
         return [val.strip()]
     return _as_nonempty_list(val)
+
+
+def _safe_repo_rel_path(repo: Path, rel_str: str) -> Path | None:
+    rel = Path(rel_str)
+    if rel.is_absolute() or ".." in rel.parts:
+        return None
+    repo_root = repo.resolve()
+    resolved = (repo_root / rel).resolve()
+    try:
+        resolved.relative_to(repo_root)
+    except ValueError:
+        return None
+    return resolved
 
 
 def validate_entry(
@@ -287,8 +329,12 @@ def validate_entry(
             local_errors.append(f"{rel_manifest}: tool manifest requires non-empty 'entrypoint'")
         else:
             entrypoint = ep.strip()
-            ep_path = repo / entrypoint
-            if not ep_path.is_file():
+            ep_path = _safe_repo_rel_path(repo, entrypoint)
+            if ep_path is None:
+                local_errors.append(
+                    f"{rel_manifest}: entrypoint '{entrypoint}' must be a relative path inside the repository"
+                )
+            elif not ep_path.is_file():
                 local_errors.append(f"{rel_manifest}: entrypoint '{entrypoint}' does not exist")
             elif enforce_tracked and entrypoint not in tracked:
                 local_errors.append(f"{rel_manifest}: entrypoint '{entrypoint}' is not git-tracked")
@@ -298,8 +344,12 @@ def validate_entry(
             local_errors.append(f"{rel_manifest}: tool manifest requires non-empty 'tests' list")
         else:
             for t in tests:
-                t_path = repo / t
-                if not t_path.is_file():
+                t_path = _safe_repo_rel_path(repo, t)
+                if t_path is None:
+                    local_errors.append(
+                        f"{rel_manifest}: declared test '{t}' must be a relative path inside the repository"
+                    )
+                elif not t_path.is_file():
                     local_errors.append(f"{rel_manifest}: declared test '{t}' does not exist")
                 elif enforce_tracked and t not in tracked:
                     local_errors.append(f"{rel_manifest}: declared test '{t}' is not git-tracked")
