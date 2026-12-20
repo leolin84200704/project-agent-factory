@@ -1,0 +1,17 @@
+name: sync
+description: Synchronize and verify machine-level dual-harness bootstrap files, global git hooksPath, offline lesson outbox depth, and launchd scheduler state.
+version: 1.0.0
+owner: project-agent-factory
+trigger: syncing a machine after pulling project-agent-factory or auditing host drift via paf sync
+entrypoint: tools/sync/sync_machine.py
+tests:
+  - tools/sync/test_sync_machine.py
+inputs:
+  - project-agent-factory checkout, user home directory, git global config, and outbox directory
+outputs:
+  - synchronized Claude/Antigravity bootstrap files, aligned core.hooksPath, and machine health report
+used_by:
+  - paf sync CLI
+  - cross-machine setup and drift checks
+reversibility: reversible
+limitations: Never auto-flushes offline lesson outbox entries or installs launchd plists; reports their state for explicit action.
