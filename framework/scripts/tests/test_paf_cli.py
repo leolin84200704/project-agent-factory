@@ -2117,6 +2117,7 @@ sys.exit(1)
     (inst_bad / ".agent-verify.json").write_text('{"zone":"autonomous"}\n', encoding="utf-8")
     (inst_bad / "scripts").mkdir()
     (inst_bad / "scripts" / "dream.md").write_text("# legacy\n", encoding="utf-8")
+    (inst_bad / "scripts" / "memory_scoring.py").write_text("# drifted copy\n", encoding="utf-8")
     (inst_bad / "CLAUDE.md").write_text(
         "<!-- hot-lessons:begin -->\n- Rule enforced-by: hook\n<!-- hot-lessons:end -->\n",
         encoding="utf-8",
@@ -2127,6 +2128,14 @@ sys.exit(1)
         '{"profile":"personal","index_style":"personal"}\n', encoding="utf-8"
     )
     (inst_ok / ".agent-verify.json").write_text('{"zone":"autonomous"}\n', encoding="utf-8")
+    (inst_ok / "scripts").mkdir()
+    (inst_ok / "scripts" / "memory_scoring.py").write_text(
+        "# wrapper -> project-agent-factory/framework/scripts/memory_scoring.py\n", encoding="utf-8"
+    )
+    inst_corrupt = audit_ws / "gamma-corrupt"
+    (inst_corrupt / ".agent-factory").mkdir(parents=True)
+    (inst_corrupt / ".agent-factory" / "instance.json").write_text("{corrupt-json\n", encoding="utf-8")
+    (inst_corrupt / ".agent-verify.json").write_text('{"zone":"autonomous"}\n', encoding="utf-8")
     priv_dir = audit_ws / ("mind" + "-" + "state")
     (priv_dir / ".agent-factory").mkdir(parents=True)
     (priv_dir / ".agent-factory" / "manifest.json").write_text('{"agent":"private"}\n', encoding="utf-8")
@@ -2137,6 +2146,7 @@ sys.exit(1)
     aud_rows = {r["name"]: r for r in json.loads(r_aud.stdout)} if r_aud.returncode == 0 else {}
     a_bad = aud_rows.get("alpha-agent") or {}
     a_ok = aud_rows.get("beta-agent") or {}
+    a_corrupt = aud_rows.get("gamma-corrupt") or {}
     a_priv = aud_rows.get("mind" + "-" + "state") or {}
     aud_fake_home = audit_ws / "fake-home"
     (aud_fake_home / ".claude").mkdir(parents=True)
@@ -2152,10 +2162,11 @@ sys.exit(1)
     if (
         r_aud.returncode != 0
         or a_bad.get("profile") != "MISSING"
-        or a_bad.get("legacy_scripts") != ["dream.md"]
+        or a_bad.get("legacy_scripts") != ["dream.md", "memory_scoring.py"]
         or a_bad.get("demotion_candidates") != 1
         or a_ok.get("profile") != "personal"
         or a_ok.get("legacy_scripts") != []
+        or a_corrupt.get("profile") != "INVALID"
         or a_priv.get("restricted") is not True
         or a_priv.get("has_manifest") is not True
         or a_priv.get("legacy_scripts") is not None

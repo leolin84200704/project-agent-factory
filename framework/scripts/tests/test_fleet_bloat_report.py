@@ -1271,6 +1271,11 @@ def main() -> int:
         commit_file(thin_inst, f"logs/dream-{date.today().isoformat()}.md", "# fresh dream\n")
         push(thin_inst)
 
+        # 2c. Instance with malformed JSON in `.agent-factory/instance.json` is flagged as missing/invalid profile.
+        corrupt_inst = make_repo_with_origin(root, "corrupt-instance", load=10)
+        commit_file(corrupt_inst, ".agent-factory/instance.json", "{malformed-json\n")
+        push(corrupt_inst)
+
         # 3. Fixture project-agent-factory testing host harness drift + outbox queue depth + profiles demotion.
         fake_home = root / "fake-home"
         (fake_home / ".claude").mkdir(parents=True)
@@ -1301,6 +1306,7 @@ def main() -> int:
         da = rows.get("drifted-agent") or {}
         ca = rows.get("clean-agent") or {}
         tw = rows.get("thin-wrapper-agent") or {}
+        ci = rows.get("corrupt-instance") or {}
         pf = rows.get("project-agent-factory") or {}
 
         check(
@@ -1338,6 +1344,14 @@ def main() -> int:
             and ca.get("dream", {}).get("runs_dream") is True
             and tw.get("legacy_scripts") == [],
             f"ca={ca} tw={tw}",
+        )
+        check(
+            "malformed instance.json is flagged as missing valid profile without crashing",
+            ci.get("profile_state", {}).get("has_instance_cfg") is True
+            and ci.get("profile_state", {}).get("profile") is None
+            and ci.get("profile_state", {}).get("missing_profile") is True
+            and any("missing valid 'profile'" in f for f in ci.get("anti_drift", [])),
+            str(ci),
         )
         check(
             "project-agent-factory row reports host harness drift, outbox backlog, and profile demotion",
@@ -1378,6 +1392,41 @@ def main() -> int:
             and not any("dual-harness bootstrap drifted" in f for f in pf2.get("flags", []))
             and not any("offline lesson" in f for f in pf2.get("flags", [])),
             str(pf2),
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # --- a hanging sync_harnesses.py check degrades only the factory row, never the whole report ---
+    root = Path(tempfile.mkdtemp(prefix="fleet-timeout-"))
+    try:
+        make_repo(root, "healthy-peer", load=10)
+        slow_paf = make_repo(root, "project-agent-factory", load=10)
+        (slow_paf / "CORE.md").write_text("# CORE\n", encoding="utf-8")
+        (slow_paf / "framework" / "harness").mkdir(parents=True)
+        (slow_paf / "framework" / "harness" / "sync_harnesses.py").write_text(
+            "import time\ntime.sleep(5)\n", encoding="utf-8"
+        )
+        fake_home = root / "home"
+        fake_home.mkdir()
+        fake_outbox = root / "outbox"
+        fake_outbox.mkdir()
+        code_to, out_to = run(
+            root,
+            "--json",
+            "--home", str(fake_home),
+            "--outbox-dir", str(fake_outbox),
+            "--host-drift-timeout", "0.2",
+        )
+        to_rows = {r["repo"]: r for r in json.loads(out_to)} if code_to == 0 else {}
+        to_pf = to_rows.get("project-agent-factory") or {}
+        check(
+            "a timed-out sync_harnesses check flags only project-agent-factory and does not crash",
+            code_to == 0
+            and "healthy-peer" in to_rows
+            and to_pf.get("host_drift", {}).get("harness_in_sync") is False
+            and bool(to_pf.get("host_drift", {}).get("harness_error"))
+            and any("dual-harness sync check failed" in f for f in to_pf.get("flags", [])),
+            f"code={code_to} out={out_to[:300]}",
         )
     finally:
         shutil.rmtree(root, ignore_errors=True)

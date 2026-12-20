@@ -2645,6 +2645,10 @@ def cmd_audit(args: argparse.Namespace) -> int:
                     rtxt = entry.read_text(encoding="utf-8", errors="ignore")
                     if "paf" not in rtxt and "dream_engine.py" not in rtxt:
                         legacy_scripts.append(entry.name)
+                elif entry.name == "memory_scoring.py":
+                    mtxt = entry.read_text(encoding="utf-8", errors="ignore")
+                    if "project-agent-factory/framework/scripts/memory_scoring.py" not in mtxt:
+                        legacy_scripts.append(entry.name)
 
         demotion_count = 0
         claude_md = child / "CLAUDE.md"

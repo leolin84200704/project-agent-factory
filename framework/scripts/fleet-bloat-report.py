@@ -360,33 +360,46 @@ def demotion_candidates(repo: Path, branch: str, remote_ok: bool) -> list[dict]:
     return hits
 
 
-def inspect_host_drift(repo: Path, home_dir: Path, outbox_dir: Path) -> dict | None:
+def inspect_host_drift(
+    repo: Path,
+    home_dir: Path,
+    outbox_dir: Path,
+    *,
+    timeout: float = 30.0,
+) -> dict | None:
     """Check dual-harness sync drift and offline lesson outbox depth when surveying project-agent-factory."""
     sync_script = repo / "framework" / "harness" / "sync_harnesses.py"
     core_md = repo / "CORE.md"
     if repo.name != "project-agent-factory" or not sync_script.is_file() or not core_md.is_file():
         return None
-    proc = subprocess.run(
-        [
-            sys.executable,
-            str(sync_script),
-            "--factory-root",
-            str(repo),
-            "--home",
-            str(home_dir),
-            "--check",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    harness_in_sync = proc.returncode == 0
-    drifted = [
-        line.strip().lstrip("- ").strip()
-        for line in (proc.stdout + "\n" + proc.stderr).splitlines()
-        if line.strip().startswith("- ")
-    ]
+    harness_error: str | None = None
+    try:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(sync_script),
+                "--factory-root",
+                str(repo),
+                "--home",
+                str(home_dir),
+                "--check",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        harness_in_sync = False
+        drifted = []
+        harness_error = f"sync_harnesses check failed: {exc}"
+    else:
+        harness_in_sync = proc.returncode == 0
+        drifted = [
+            line.strip().lstrip("- ").strip()
+            for line in (proc.stdout + "\n" + proc.stderr).splitlines()
+            if line.strip().startswith("- ")
+        ]
     resolved_ob = outbox_dir.expanduser().resolve()
     pending = len(list(resolved_ob.glob("*.json"))) if resolved_ob.is_dir() else 0
     q_dir = resolved_ob / "quarantine"
@@ -394,6 +407,7 @@ def inspect_host_drift(repo: Path, home_dir: Path, outbox_dir: Path) -> dict | N
     return {
         "harness_in_sync": harness_in_sync,
         "harness_drifted": drifted,
+        "harness_error": harness_error,
         "outbox_pending": pending,
         "outbox_quarantined": quarantined,
     }
@@ -534,6 +548,7 @@ def survey(
     *,
     home_dir: Path | None = None,
     outbox_dir: Path | None = None,
+    host_drift_timeout: float = 30.0,
 ) -> dict:
     contract_path = repo / ".agent-verify.json"
     contract: dict = {}
@@ -578,6 +593,7 @@ def survey(
         repo,
         home_dir or Path.home(),
         outbox_dir or DEFAULT_OUTBOX_DIR,
+        timeout=host_drift_timeout,
     )
     # for-each-ref returns bare ref names. Parsing `git branch --merged` instead would
     # miscount two standard outputs: a branch checked out in a linked worktree is prefixed
@@ -669,7 +685,11 @@ def survey(
         flags.append(msg)
         anti_drift.append(msg)
     if host_drift is not None:
-        if not host_drift["harness_in_sync"]:
+        if host_drift.get("harness_error"):
+            msg = f"dual-harness sync check failed ({host_drift['harness_error']})"
+            flags.append(msg)
+            anti_drift.append(msg)
+        elif not host_drift["harness_in_sync"]:
             msg = "dual-harness bootstrap drifted from project-agent-factory; run `paf sync`"
             flags.append(msg)
             anti_drift.append(msg)
@@ -728,6 +748,7 @@ def collect(
     *,
     home_dir: Path | None = None,
     outbox_dir: Path | None = None,
+    host_drift_timeout: float = 30.0,
 ) -> list[dict]:
     rows = []
     for child in sorted(root.iterdir()):
@@ -735,7 +756,15 @@ def collect(
             continue
         if not is_repository_root(child):
             continue
-        rows.append(survey(child, fetch=fetch, home_dir=home_dir, outbox_dir=outbox_dir))
+        rows.append(
+            survey(
+                child,
+                fetch=fetch,
+                home_dir=home_dir,
+                outbox_dir=outbox_dir,
+                host_drift_timeout=host_drift_timeout,
+            )
+        )
     return rows
 
 
@@ -932,6 +961,12 @@ def main() -> int:
         default=DEFAULT_OUTBOX_DIR,
         help="offline lesson outbox directory to inspect for pending items",
     )
+    parser.add_argument(
+        "--host-drift-timeout",
+        type=float,
+        default=30.0,
+        help=argparse.SUPPRESS,
+    )
     args = parser.parse_args()
 
     root = Path(args.root).expanduser()
@@ -955,6 +990,7 @@ def main() -> int:
         fetch=not args.no_fetch,
         home_dir=args.home.expanduser().resolve(),
         outbox_dir=args.outbox_dir.expanduser().resolve(),
+        host_drift_timeout=args.host_drift_timeout,
     )
     if not rows:
         print(f"FAIL: no git repositories found under {root}")

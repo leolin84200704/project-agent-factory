@@ -7,9 +7,10 @@ reports pending/quarantined offline lesson outbox entries (`~/.local/state/paf/o
 and inspects loaded macOS `launchd` scheduler jobs.
 
 Usage:
-  paf sync                  # apply harness + git hooksPath sync and report status
-  paf sync --check          # read-only drift & outbox check (exit 1 if drifted/pending)
-  paf sync --check --json   # structured JSON report
+  paf sync                     # apply harness + git hooksPath sync and report status
+  paf sync --force-hooks-path  # overwrite a pre-existing unrelated global core.hooksPath
+  paf sync --check             # read-only drift & outbox check (exit 1 if drifted/pending)
+  paf sync --check --json      # structured JSON report
 """
 
 from __future__ import annotations
@@ -77,6 +78,7 @@ def check_or_sync_git_hooks(
     *,
     check_only: bool,
     git_config_file: Path | None = None,
+    force_hooks_path: bool = False,
 ) -> dict[str, Any]:
     expected = (factory_root / "framework" / "githooks").resolve()
     scope = _git_config_scope(git_config_file)
@@ -109,6 +111,20 @@ def check_or_sync_git_hooks(
             "expected": str(expected),
             "updated": False,
             "error": None,
+        }
+
+    # Match framework/githooks/install.sh: never clobber a pre-existing unrelated
+    # core.hooksPath silently, since that would disable another tool's git hooks.
+    if raw_current and not force_hooks_path:
+        return {
+            "in_sync": False,
+            "current": raw_current,
+            "expected": str(expected),
+            "updated": False,
+            "error": (
+                f"core.hooksPath is already set to '{raw_current}'; refusing to overwrite "
+                "without --force-hooks-path"
+            ),
         }
 
     if git_config_file is not None:
@@ -211,6 +227,7 @@ def sync_machine(
     check_only: bool = False,
     outbox_dir: Path = DEFAULT_OUTBOX_DIR,
     git_config_file: Path | None = None,
+    force_hooks_path: bool = False,
     skip_launchd: bool = False,
     launchctl_bin: str = "launchctl",
 ) -> tuple[bool, dict[str, Any]]:
@@ -234,6 +251,7 @@ def sync_machine(
         factory_root,
         check_only=check_only,
         git_config_file=git_config_file,
+        force_hooks_path=force_hooks_path,
     )
     outbox_state = inspect_outbox(outbox_dir)
     launchd_state = inspect_launchd(skip=skip_launchd, launchctl_bin=launchctl_bin)
@@ -284,6 +302,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--home", type=Path, default=Path.home())
     parser.add_argument("--outbox-dir", type=Path, default=DEFAULT_OUTBOX_DIR)
     parser.add_argument("--git-config-file", type=Path, default=None)
+    parser.add_argument(
+        "--force-hooks-path",
+        action="store_true",
+        help="overwrite a pre-existing core.hooksPath pointing elsewhere",
+    )
     parser.add_argument("--launchctl-bin", default="launchctl")
     parser.add_argument("--skip-launchd", action="store_true")
     parser.add_argument("--check", action="store_true", help="verify drift without modifying disk")
@@ -299,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         check_only=args.check,
         outbox_dir=args.outbox_dir,
         git_config_file=args.git_config_file,
+        force_hooks_path=args.force_hooks_path,
         skip_launchd=args.skip_launchd,
         launchctl_bin=args.launchctl_bin,
     )
@@ -324,6 +348,8 @@ def main(argv: list[str] | None = None) -> int:
         f"  git core.hooksPath: {'ok' if g['in_sync'] else 'DRIFT'} "
         f"(current={g['current'] or 'unset'}, expected={g['expected']})"
     )
+    if g.get("error"):
+        print(f"  [ERROR] git core.hooksPath: {g['error']}", file=sys.stderr)
     ob = report["outbox"]
     print(
         f"  lesson outbox: pending={ob['pending_count']} quarantined={ob['quarantined_count']} ({ob['path']})"
