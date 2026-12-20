@@ -6,6 +6,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import plistlib
 import shutil
 import stat
 import subprocess
@@ -146,10 +147,11 @@ class TestDreamEngine(unittest.TestCase):
         self.assertEqual(r_inst.returncode, 0, r_inst.stdout + r_inst.stderr)
         plist = fake_home / "Library" / "LaunchAgents" / f"com.{root.name}.dream.plist"
         self.assertTrue(plist.is_file())
-        plist_text = plist.read_text(encoding="utf-8")
-        self.assertIn(f"{FACTORY_ROOT}/bin/paf", plist_text)
-        self.assertIn("<string>dream</string>", plist_text)
-        self.assertIn(f"<string>{root.resolve()}</string>", plist_text)
+        parsed_plist = plistlib.loads(plist.read_bytes())
+        prog_args = parsed_plist["ProgramArguments"]
+        self.assertEqual(Path(prog_args[1]).resolve(), PAF_BIN.resolve())
+        self.assertEqual(prog_args[2:4], ["dream", "--dir"])
+        self.assertEqual(Path(prog_args[4]).resolve(), root.resolve())
 
     def test_full_pipeline_json_envelope_prose_safety_post_hooks_and_throttle(self) -> None:
         reconcile_script = self.tmp / "reconcile.py"
