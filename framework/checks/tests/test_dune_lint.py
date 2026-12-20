@@ -271,6 +271,24 @@ def main() -> int:
     else:
         print("PASS DUNE006 changed vs all comment_bloat_scope")
 
+    # 10. DUNE006 fail-closed on Python SyntaxError and missing base ref under default changed scope
+    syn_findings = run_case({"src/broken.py": "def broken(:\n    pass\n"})
+    no_base_root = pathlib.Path(tempfile.mkdtemp())
+    no_base_git = [
+        "git", "-C", str(no_base_root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+        "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+    ]
+    subprocess.run(no_base_git + ["init", "-q", "-b", "main"], check=True)
+    (no_base_root / "legacy.py").write_text(bad_hash, encoding="utf-8")
+    subprocess.run(no_base_git + ["add", "legacy.py"], check=True)
+    subprocess.run(no_base_git + ["commit", "-q", "-m", "init"], check=True)
+    no_base_hits = sorted(f.rel_path for f in dl.lint_repo(no_base_root, tracked_only=True))
+    if [(f.code, f.rel_path) for f in syn_findings] != [("DUNE006", "src/broken.py")] or no_base_hits != ["legacy.py"]:
+        print(f"FAIL DUNE006 fail-closed: syn={syn_findings} no_base={no_base_hits}")
+        failures += 1
+    else:
+        print("PASS DUNE006 fail-closed on SyntaxError and missing base ref")
+
     return 1 if failures else 0
 
 

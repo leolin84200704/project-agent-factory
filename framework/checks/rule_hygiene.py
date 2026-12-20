@@ -29,8 +29,8 @@ GIT_LOCAL_ENV_VARS = (
 ENFORCED_BY_RE = re.compile(r"\benforced-by\s*:", re.IGNORECASE)
 INCIDENT_STORY_RES = (
     re.compile(r"\u771f\u5be6\u6848\u4f8b|\u771f\u5be6\u4e8b\u6545|\u7576\u65e5\u5be6\u4f8b|\u5be6\u6e2c"),
-    re.compile(r"\b(?:VP-\d+|PR\s*#\d+)\b"),
-    re.compile(r"\b202\d-\d{2}-\d{2}\b"),
+    re.compile(r"(?<![0-9A-Za-z_-])(?:VP-\d+|PR\s*#\d+)(?![0-9A-Za-z_-])"),
+    re.compile(r"(?<![0-9A-Za-z_-])202\d-\d{2}-\d{2}(?![0-9A-Za-z_-])"),
 )
 
 
@@ -120,7 +120,11 @@ def check_rule_hygiene(repo: Path) -> tuple[bool, list[str]]:
                 problems.append(f"configured rule file missing: {rel}")
                 continue
             raw_bytes = fpath.stat().st_size
-            text = fpath.read_text(encoding="utf-8")
+            try:
+                text = fpath.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                problems.append(f"{rel}: unreadable UTF-8 rule file ({exc})")
+                continue
 
             max_b = spec.get("max_bytes")
             if max_b is not None:
@@ -136,8 +140,9 @@ def check_rule_hygiene(repo: Path) -> tuple[bool, list[str]]:
             max_bullet = spec.get("max_bullet_chars")
             enforced_max = spec.get("enforced_by_max_chars")
             forbid_stories = bool(spec.get("forbid_incident_narratives", False))
-            in_deprecated = False
             in_frontmatter = False
+            inspected_lines = 0
+            bullet_count = 0
             lines = text.splitlines()
             for idx, line in enumerate(lines, start=1):
                 if idx == 1 and line.strip() == "---":
@@ -148,10 +153,11 @@ def check_rule_hygiene(repo: Path) -> tuple[bool, list[str]]:
                         in_frontmatter = False
                     continue
                 if line.startswith("## "):
-                    in_deprecated = "deprecated" in line.lower()
                     continue
                 stripped = line.rstrip()
-                if forbid_stories and not in_deprecated and stripped:
+                if stripped:
+                    inspected_lines += 1
+                if forbid_stories and stripped:
                     for rx in INCIDENT_STORY_RES:
                         m = rx.search(stripped)
                         if m:
@@ -162,6 +168,7 @@ def check_rule_hygiene(repo: Path) -> tuple[bool, list[str]]:
                             break
                 if not line.lstrip().startswith("- "):
                     continue
+                bullet_count += 1
                 if _is_pos_int(max_bullet) and len(stripped) > max_bullet:
                     problems.append(
                         f"{rel}:{idx}: bullet length {len(stripped)} exceeds {max_bullet} chars"
@@ -172,6 +179,13 @@ def check_rule_hygiene(repo: Path) -> tuple[bool, list[str]]:
                             f"{rel}:{idx}: enforced-by bullet length {len(stripped)} exceeds "
                             f"{enforced_max} chars (keep only title + enforced-by pointer)"
                         )
+
+            if in_frontmatter:
+                problems.append(f"{rel}: unclosed YAML frontmatter (missing closing '---')")
+            elif _is_pos_int(max_bullet) and bullet_count == 0:
+                problems.append(f"{rel}: guard inspected 0 bullets (empty or unparseable rule file)")
+            elif forbid_stories and inspected_lines == 0:
+                problems.append(f"{rel}: guard inspected 0 content lines")
 
             max_sec_b = spec.get("max_section_bytes")
             if isinstance(max_sec_b, int) and _is_pos_int(max_sec_b):

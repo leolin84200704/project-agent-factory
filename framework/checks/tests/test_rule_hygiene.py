@@ -79,11 +79,10 @@ class TestRuleHygiene(unittest.TestCase):
             },
         }
         good_rules = (
+            "---\ntitle: rules\n---\n"
             "# Rules\n\n## Core\n"
             "- **Check live state** - Verify L4 before answering.\n"
-            "- **No secrets** - enforced-by: `dune_lint`\n\n"
-            "## Deprecated\n"
-            "- Old item retired 2026-01-01.\n"
+            "- **No secrets** - enforced-by: `dune_lint`\n"
         )
         repo = self._init_repo(base_contract, {"RULES.md": good_rules})
         r_ok = self._run(repo)
@@ -112,17 +111,38 @@ class TestRuleHygiene(unittest.TestCase):
         self.assertEqual(r_enf.returncode, 1)
         self.assertIn("enforced-by bullet length", r_enf.stdout)
 
-        # Incident narrative / date in active rule or plain prose rejected (Deprecated allowed).
+        # Incident narrative / date rejected across ASCII, CJK-adjacent, prose, and Deprecated headings.
         for bad_line in (
             "- **Rule** - happened on 2026-11-19 in prod.\n",
             "- **Rule** - see VP-19145 for story.\n",
             "- **Rule** - \u771f\u5be6\u6848\u4f8b: service failed.\n",
+            "- **Rule** - \u4e8b\u65452026-11-19\u767c\u751f.\n",
+            "- **Rule** - \u898bVP-19871.\n",
             "Plain prose referencing PR #123 incident.\n",
+            "## Deprecated\n- Old item retired 2026-01-01.\n",
         ):
-            (repo / "RULES.md").write_text("## Core\n" + bad_line, encoding="utf-8")
+            (repo / "RULES.md").write_text("## Core\n- ok\n" + bad_line, encoding="utf-8")
             r_inc = self._run(repo)
             self.assertEqual(r_inc.returncode, 1, f"expected reject for {bad_line!r}")
             self.assertIn("incident narrative or date marker", r_inc.stdout)
+
+        # Unclosed frontmatter fails closed loudly instead of skipping checks.
+        (repo / "RULES.md").write_text("---\ntitle: broken\n- 2026-11-19\n", encoding="utf-8")
+        r_fm = self._run(repo)
+        self.assertEqual(r_fm.returncode, 1)
+        self.assertIn("unclosed YAML frontmatter", r_fm.stdout)
+
+        # Invalid UTF-8 file produces a finding rather than an unhandled traceback.
+        (repo / "RULES.md").write_bytes(b"\xff\xfe\x00\x00")
+        r_utf = self._run(repo)
+        self.assertEqual(r_utf.returncode, 1)
+        self.assertIn("unreadable UTF-8", r_utf.stdout)
+
+        # Missing configured file rejected loudly.
+        (repo / "RULES.md").unlink()
+        r_miss = self._run(repo)
+        self.assertEqual(r_miss.returncode, 1)
+        self.assertIn("configured rule file missing", r_miss.stdout)
 
         # Oversized section rejected.
         (repo / "RULES.md").write_text(

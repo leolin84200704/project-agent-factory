@@ -522,7 +522,16 @@ def _check_comment_bloat(
     if ext == ".py":
         try:
             tree = ast.parse(content)
-        except SyntaxError:
+        except SyntaxError as exc:
+            out.append(
+                Finding(
+                    code="DUNE006",
+                    rel_path=rel_path,
+                    line=exc.lineno or 1,
+                    message=f"Python syntax error prevents AST inspection: {exc.msg}.",
+                    remediation="Fix the syntax error before committing.",
+                )
+            )
             tree = None
         if tree is not None:
             for node in ast.walk(tree):
