@@ -1766,6 +1766,49 @@ sys.exit(1)
         lambda: subprocess.run(["git", "mv", "CORE.md", "CORE-MOVED.md"], cwd=ho_repo, check=True),
         ["CORE-MOVED.md"],
     )
+    # When local checkout sits on `main` (where `CORE.md` still exists) and the PR head SHA is absent
+    # from the local git object store, `merge-consensus` must fail closed instead of falling back to HEAD;
+    # when the PR head SHA is present locally, a non-L0 edit still merges on consensus from `main`.
+    subprocess.run(["git", "checkout", "main"], cwd=ho_repo, check=True, capture_output=True)
+    unfetched_sha = "e" * 40
+    unfetched_fix = ho_repo / ".git" / "pr-l0-unfetched-rename.json"
+    unfetched_fix.write_text(
+        json.dumps(
+            {
+                "number": 204,
+                "url": "https://example.test/pr/204",
+                "state": "OPEN",
+                "headRefName": "l0-unfetched-rename",
+                "baseRefName": "main",
+                "headRefOid": unfetched_sha,
+                "changedFiles": 1,
+                "body": f'<!-- paf-consensus: {{"role":"author","model_family":"claude","head_sha":"{unfetched_sha}","round":1}} -->',
+                "comments": [
+                    {
+                        "body": f'<!-- paf-consensus: {{"role":"reviewer","model_family":"gemini","verdict":"approve","head_sha":"{unfetched_sha}","round":1}} -->'
+                    }
+                ],
+                "files": [{"path": "CORE-MOVED.md"}],
+                "statusCheckRollup": [{"name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_ho_unfetched_paused = run_paf(
+        ["merge-consensus", "--repo", str(ho_repo), "--pr-fixture", str(unfetched_fix), "--dry-run"],
+        cwd=ho_repo,
+    )
+    r_ho_agents_from_main = run_paf(
+        [
+            "merge-consensus",
+            "--repo",
+            str(ho_repo),
+            "--pr-fixture",
+            str(ho_repo / ".git" / "pr-l1-edit.json"),
+            "--dry-run",
+        ],
+        cwd=ho_repo,
+    )
     # Truncated PR file list in a repo declaring `human_only_files` fails closed and pauses.
     subprocess.run(["git", "checkout", "main"], cwd=ho_repo, check=True, capture_output=True)
     subprocess.run(["git", "checkout", "-B", "l0-trunc"], cwd=ho_repo, check=True, capture_output=True)
@@ -1894,9 +1937,13 @@ sys.exit(1)
     if (
         "PAUSED_FOR_GOVERNANCE_APPROVAL" in r_ho_agents.stdout
         or "MERGE_READY" not in r_ho_agents.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" in r_ho_agents_from_main.stdout
+        or "CONSENSUS_AUTONOMOUS_MERGE_READY" not in r_ho_agents_from_main.stdout
         or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_core_paused.stdout
         or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_custom_paused.stdout
         or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_rename_paused.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_unfetched_paused.stdout
+        or "<unknown-pr-files>" not in r_ho_unfetched_paused.stdout
         or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_trunc_paused.stdout
         or "MERGE_READY" not in r_ho_core_approved.stdout
         or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_strip.stdout
@@ -1906,9 +1953,11 @@ sys.exit(1)
         print(
             "FAIL human_only_files gate: "
             f"agents={r_ho_agents.stdout.strip()!r} "
+            f"agents_from_main={r_ho_agents_from_main.stdout.strip()!r} "
             f"core_paused={r_ho_core_paused.stdout.strip()!r} "
             f"custom_paused={r_ho_custom_paused.stdout.strip()!r} "
             f"rename_paused={r_ho_rename_paused.stdout.strip()!r} "
+            f"unfetched_paused={r_ho_unfetched_paused.stdout.strip()!r} "
             f"trunc_paused={r_ho_trunc_paused.stdout.strip()!r} "
             f"core_approved={r_ho_core_approved.stdout.strip()!r} "
             f"strip={r_ho_strip.stdout.strip()!r} "

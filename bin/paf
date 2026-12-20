@@ -377,23 +377,31 @@ def _governance_files_touched(repo: Path, pr_data: dict[str, Any] | None, base_b
     )
     # Catch renames or deletions of protected `human_only_files` even when PR file lists only emit
     # the destination path: any protected file present on the base branch must still exist at head.
-    if extra_human_only and (repo / ".git").exists():
-        head_ref = "HEAD"
-        if pr_data is not None and str(pr_data.get("headRefOid") or "").strip():
-            pr_sha = str(pr_data["headRefOid"]).strip()
-            if _git(repo, "cat-file", "-e", f"{pr_sha}^{{commit}}", check=False).returncode == 0:
-                head_ref = pr_sha
-        base_ref = None
-        for cand_ref in (f"origin/{base_branch}", base_branch):
-            if _git(repo, "cat-file", "-e", f"{cand_ref}^{{commit}}", check=False).returncode == 0:
-                base_ref = cand_ref
-                break
-        if base_ref is not None:
-            for ho_path in sorted(extra_human_only):
-                in_base = _git(repo, "cat-file", "-e", f"{base_ref}:{ho_path}", check=False).returncode == 0
-                in_head = _git(repo, "cat-file", "-e", f"{head_ref}:{ho_path}", check=False).returncode == 0
-                if in_base and not in_head and ho_path not in matched:
-                    matched.append(ho_path)
+    # Never fall back to local HEAD when inspecting a PR payload whose head SHA is absent locally.
+    if extra_human_only:
+        if not (repo / ".git").exists():
+            unknown = True
+        else:
+            head_ref: str | None = "HEAD"
+            if pr_data is not None:
+                pr_sha = str(pr_data.get("headRefOid") or "").strip()
+                if pr_sha and _git(repo, "cat-file", "-e", f"{pr_sha}^{{commit}}", check=False).returncode == 0:
+                    head_ref = pr_sha
+                else:
+                    head_ref = None
+            base_ref = None
+            for cand_ref in (f"origin/{base_branch}", base_branch):
+                if _git(repo, "cat-file", "-e", f"{cand_ref}^{{commit}}", check=False).returncode == 0:
+                    base_ref = cand_ref
+                    break
+            if head_ref is None or base_ref is None:
+                unknown = True
+            else:
+                for ho_path in sorted(extra_human_only):
+                    in_base = _git(repo, "cat-file", "-e", f"{base_ref}:{ho_path}", check=False).returncode == 0
+                    in_head = _git(repo, "cat-file", "-e", f"{head_ref}:{ho_path}", check=False).returncode == 0
+                    if in_base and not in_head and ho_path not in matched:
+                        matched.append(ho_path)
     if malformed_human_only and paths:
         matched.append("<malformed-human-only-files>")
     if truncated:
