@@ -646,10 +646,13 @@ def format_one_line(meta: dict[str, Any], today: date) -> str:
 
 
 def format_status(meta: dict[str, Any], today: date, default_status: str = "") -> str:
+    orig = clamp_status(meta.get("status", default_status))
     t_kind, _ = temporal_status(meta, today)
-    if t_kind is not None:
+    if t_kind is None:
+        return orig
+    if not orig or orig.lower() == t_kind:
         return t_kind
-    return clamp_status(meta.get("status", default_status))
+    return clamp_cell(f"{orig} ({t_kind})", max_chars=MAX_STATUS_CHARS)
 
 
 def load_instance_config(agent_root: Path) -> dict[str, Any]:

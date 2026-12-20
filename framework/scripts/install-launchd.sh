@@ -53,6 +53,20 @@ fi
 
 INSTANCE="$(basename "$AGENT_ROOT")"
 LAUNCH_DIR="$HOME/Library/LaunchAgents"
+FACTORY_ROOT=""
+for cand in \
+    "$(cd "$(dirname "$0")/../.." && pwd)" \
+    "$HOME/src/project-agent-factory" \
+    "$HOME/personal_project/project-agent-factory"; do
+    if [[ -f "$cand/bin/paf" && -f "$cand/tools/dream/dream_engine.py" ]]; then
+        FACTORY_ROOT="$cand"
+        break
+    fi
+done
+if [[ -z "$FACTORY_ROOT" ]]; then
+    echo "error: project-agent-factory not found for paf dream installation" >&2
+    exit 1
+fi
 mkdir -p "$LAUNCH_DIR" "$AGENT_ROOT/logs"
 
 if [[ "$STATUS_ONLY" -eq 1 ]]; then
@@ -64,7 +78,7 @@ if [[ "$STATUS_ONLY" -eq 1 ]]; then
 fi
 
 make_plist() {
-    local label="$1" script="$2" calendar="$3" out="$LAUNCH_DIR/$1.plist"
+    local label="$1" prog_args="$2" calendar="$3" out="$LAUNCH_DIR/$1.plist"
     cat > "$out" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
@@ -75,7 +89,7 @@ make_plist() {
     <string>$label</string>
     <key>ProgramArguments</key>
     <array>
-        <string>$AGENT_ROOT/scripts/$script</string>
+$prog_args
     </array>
     <key>StartCalendarInterval</key>
     <dict>
@@ -97,19 +111,25 @@ $calendar
 EOF
     launchctl unload "$out" 2>/dev/null || true
     launchctl load "$out"
-    echo "installed + loaded: $out -> $AGENT_ROOT/scripts/$script"
+    echo "installed + loaded: $out"
 }
 
 DREAM_HOUR="${DREAM_HOUR:-18}"
 DREAM_MINUTE="${DREAM_MINUTE:-30}"
 
-make_plist "com.$INSTANCE.dream" run-dream.sh \
+make_plist "com.$INSTANCE.dream" \
+"        <string>/usr/bin/python3</string>
+        <string>$FACTORY_ROOT/bin/paf</string>
+        <string>dream</string>
+        <string>--dir</string>
+        <string>$AGENT_ROOT</string>" \
 "        <key>Hour</key>
         <integer>$DREAM_HOUR</integer>
         <key>Minute</key>
         <integer>$DREAM_MINUTE</integer>"
 
-make_plist "com.$INSTANCE.weekly" weekly-routine.sh \
+make_plist "com.$INSTANCE.weekly" \
+"        <string>$AGENT_ROOT/scripts/weekly-routine.sh</string>" \
 "        <key>Weekday</key>
         <integer>0</integer>
         <key>Hour</key>

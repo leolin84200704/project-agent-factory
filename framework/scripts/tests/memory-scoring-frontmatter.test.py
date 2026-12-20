@@ -371,9 +371,33 @@ def test_bitemporal_valid_until_and_superseded_by() -> bool:
         "type: stm\n"
         f"updated: {today_iso}\n"
         "valid_until: 2020-01-01\n"
-        "status: active\n"
+        "status: done\n"
         "summary: Old vendor cutoff.\n"
         "---\n\n# Expired\n",
+        encoding="utf-8",
+    )
+    (c_stm / "today-valid-task.md").write_text(
+        "---\n"
+        "id: today-valid-task\n"
+        "type: stm\n"
+        f"updated: {today_iso}\n"
+        f"valid_until: {today_iso}\n"
+        "status: active\n"
+        "summary: Valid through end of today.\n"
+        "---\n\n# Valid Today\n",
+        encoding="utf-8",
+    )
+    (c_stm / "frozen-expired.md").write_text(
+        "---\n"
+        "id: frozen-expired\n"
+        "type: stm\n"
+        f"updated: {today_iso}\n"
+        "valid_until: 2020-01-01\n"
+        "score_frozen: true\n"
+        "score: 0.77\n"
+        "status: active\n"
+        "summary: Pinned historical reference.\n"
+        "---\n\n# Frozen\n",
         encoding="utf-8",
     )
     (c_stm / "bad-date-task.md").write_text(
@@ -393,6 +417,7 @@ def test_bitemporal_valid_until_and_superseded_by() -> bool:
     old_ltm_body = (c_ltm / "old-policy.md").read_text(encoding="utf-8")
     old_meta = ms.read_frontmatter(c_ltm / "old-policy.md")
     new_meta = ms.read_frontmatter(c_ltm / "new-policy.md")
+    frozen_meta = ms.read_frontmatter(c_stm / "frozen-expired.md")
     expected_penalized = round(float(new_meta["score"]) * ms.STALE_TEMPORAL_FACTOR, 4)
 
     # Verify datetime.date values (emitted when PyYAML parses unquoted ISO dates) and superseded_by precedence.
@@ -412,6 +437,7 @@ def test_bitemporal_valid_until_and_superseded_by() -> bool:
         {"superseded_by": "replacement.md", "valid_until": date(2020, 1, 1)},
         date.today(),
     )
+    today_kind, _ = ms.temporal_status({"valid_until": today_iso}, date.today())
 
     pos_new_ltm = ltm_idx.find("new-policy")
     pos_old_ltm = ltm_idx.find("old-policy")
@@ -422,13 +448,17 @@ def test_bitemporal_valid_until_and_superseded_by() -> bool:
         and abs(float(old_meta["score"]) - expected_penalized) <= 0.0002
         and abs(sc_date_obj - round(sc_active_obj * ms.STALE_TEMPORAL_FACTOR, 4)) <= 0.0002
         and (both_kind, both_val) == ("superseded", "replacement.md")
+        and today_kind is None
+        and float(frozen_meta["score"]) == 0.77
         and "[SUPERSEDED -> new-policy.md]" in ltm_idx
-        and "| superseded |" in ltm_idx
+        and "| active (superseded) |" in ltm_idx
         and "[EXPIRED" not in ltm_idx
         and "[EXPIRED 2020-01-01]" in stm_idx
-        and "| expired |" in stm_idx
+        and "| done (expired) |" in stm_idx
+        and "| 0.77 | frozen-expired | [EXPIRED 2020-01-01]" in stm_idx
         and "# Old Policy Body Preserved" in old_ltm_body
         and "bad-date-task" in stm_idx
+        and f"[EXPIRED {today_iso}]" not in stm_idx
     )
 
     # 2. Personal mode: expired LTM ranks below active future-valid LTM and displays [EXPIRED ...] marker.

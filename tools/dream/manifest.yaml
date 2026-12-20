@@ -13,6 +13,6 @@ outputs:
   - distilled LTM/STM updates, rebuilt L2 _index.md files, dream log, and heartbeat JSON
 used_by:
   - paf dream CLI
-  - instance launchd dream schedules
+  - framework/scripts/install-launchd.sh and run-dream.sh
 reversibility: semi-reversible
 limitations: Requires claude CLI on PATH for Phases 1-3; dry-run and Phase 4 scoring run deterministically without LLM calls.

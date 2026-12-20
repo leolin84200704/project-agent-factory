@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Behavioral tests for tools/dream/dream_engine.py and `paf dream`."""
+"""Behavioral tests for tools/dream/dream_engine.py, `paf dream`, and `run-dream.sh`."""
 
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ from pathlib import Path
 TOOL_DIR = Path(__file__).resolve().parent
 FACTORY_ROOT = TOOL_DIR.parent.parent
 PAF_BIN = FACTORY_ROOT / "bin" / "paf"
+RUN_DREAM_SH = FACTORY_ROOT / "framework" / "scripts" / "run-dream.sh"
+INSTALL_LAUNCHD_SH = FACTORY_ROOT / "framework" / "scripts" / "install-launchd.sh"
 
 
 def write_executable(path: Path, body: str) -> Path:
@@ -91,7 +93,7 @@ class TestDreamEngine(unittest.TestCase):
             check=False,
         )
 
-    def test_dry_run_composes_prompt_without_writing_files(self) -> None:
+    def test_dry_run_and_compatibility_shim_without_writing_files(self) -> None:
         root = self._make_instance(
             style="code",
             dream_cfg={
@@ -110,13 +112,46 @@ class TestDreamEngine(unittest.TestCase):
         self.assertEqual(data["profile"], "engineering")
         self.assertEqual(data["model"], "sonnet")
         self.assertEqual(data["env_overrides"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
+        self.assertIn("--output-format", data["command"])
+        self.assertIn("--strict-mcp-config", data["command"])
         self.assertIn("emr_integration, compliance", data["prompt"])
         self.assertIn("Check wave docs for completed tasks", data["prompt"])
         self.assertIn("propose-lesson", data["prompt"])
         self.assertFalse((root / "logs").exists())
-        self.assertFalse((root / "storage" / "short_term_memory" / "_index.md").exists())
 
-    def test_full_pipeline_reconcile_retry_score_and_throttle(self) -> None:
+        # Legacy `run-dream.sh --dry` delegates directly into `paf dream --dry-run`.
+        (root / "scripts").mkdir(exist_ok=True)
+        shim = root / "scripts" / "run-dream.sh"
+        shutil.copy2(RUN_DREAM_SH, shim)
+        r_shim = subprocess.run(["bash", str(shim), "--dry"], capture_output=True, text=True, check=False)
+        self.assertEqual(r_shim.returncode, 0, r_shim.stdout + r_shim.stderr)
+        self.assertIn("DRY_RUN_DREAM: instance=demo-c", r_shim.stdout)
+
+        # install-launchd.sh wires com.<instance>.dream plist directly to `bin/paf dream --dir`.
+        fake_home = self.tmp / "fake-home"
+        fake_bin = self.tmp / "fake-bin"
+        fake_home.mkdir()
+        fake_bin.mkdir()
+        write_executable(fake_bin / "launchctl", "#!/bin/bash\nexit 0\n")
+        env = dict(os.environ)
+        env["HOME"] = str(fake_home)
+        env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+        r_inst = subprocess.run(
+            ["bash", str(INSTALL_LAUNCHD_SH), "--agent-dir", str(root)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(r_inst.returncode, 0, r_inst.stdout + r_inst.stderr)
+        plist = fake_home / "Library" / "LaunchAgents" / f"com.{root.name}.dream.plist"
+        self.assertTrue(plist.is_file())
+        plist_text = plist.read_text(encoding="utf-8")
+        self.assertIn(f"{FACTORY_ROOT}/bin/paf", plist_text)
+        self.assertIn("<string>dream</string>", plist_text)
+        self.assertIn(f"<string>{root.resolve()}</string>", plist_text)
+
+    def test_full_pipeline_json_envelope_prose_safety_post_hooks_and_throttle(self) -> None:
         reconcile_script = self.tmp / "reconcile.py"
         reconcile_marker = self.tmp / "reconcile-ran.txt"
         reconcile_script.write_text(
@@ -126,9 +161,10 @@ class TestDreamEngine(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # Fake claude CLI: fails attempt 1 with exit 0 + "API Error" (verifies we catch
-        # soft API error strings), succeeds attempt 2 while asserting auto-memory is disabled
-        # and model is explicitly pinned.
+        # Fake claude CLI emitting real `--output-format json` envelopes:
+        # - attempt 1: is_error=True with api_error_status=529 (triggers retry)
+        # - attempt 2: is_error=False while prose explicitly mentions "API Error"
+        #   (proves structured JSON evaluation never false-positives on incident summaries!)
         attempts_file = self.tmp / "claude-attempts.txt"
         captured_args = self.tmp / "claude-captured.json"
         fake_claude = write_executable(
@@ -140,14 +176,15 @@ class TestDreamEngine(unittest.TestCase):
             "n = int(af.read_text()) + 1 if af.exists() else 1\n"
             "af.write_text(str(n))\n"
             "if n == 1:\n"
-            "    print('API Error: overloaded')\n"
+            "    print(json.dumps({'is_error': True, 'api_error_status': 529, 'result': 'overloaded'}))\n"
             "    sys.exit(0)\n"
             f"Path({str(captured_args)!r}).write_text(json.dumps({{\n"
             "    'argv': sys.argv[1:],\n"
             "    'disable_auto_mem': os.environ.get('CLAUDE_CODE_DISABLE_AUTO_MEMORY'),\n"
             "    'cwd': os.getcwd(),\n"
             "}))\n"
-            "print('Consolidated cleanly.')\n"
+            "print(json.dumps({'is_error': False, 'api_error_status': None, "
+            "'result': 'Distilled an API Error 529 incident cleanly.'}))\n"
             "sys.exit(0)\n",
         )
 
@@ -160,13 +197,21 @@ class TestDreamEngine(unittest.TestCase):
                 "domain_hooks": ["Drain inbox lanes"],
             },
         )
+        # Wire optional post-dream scripts (extract-failures.py + eval.py) to verify parity.
+        (root / "scripts").mkdir(exist_ok=True)
+        hook_marker = self.tmp / "post-hooks.txt"
+        (root / "scripts" / "extract-failures.py").write_text(
+            f"from pathlib import Path\nPath({str(hook_marker)!r}).write_text('extract', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        (root / "scripts" / "eval.py").write_text("import sys\nprint('eval ok', sys.argv[1:])\n", encoding="utf-8")
+
         res = self._run_paf_dream(
-            "--dir",
-            str(root),
-            "--claude-bin",
-            str(fake_claude),
-            "--retry-delay-sec",
-            "0",
+            "--dir", str(root),
+            "--claude-bin", str(fake_claude),
+            "--retry-delay-sec", "0",
+            "--skip-network-check",
+            "--no-notify",
             "--json",
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -174,80 +219,92 @@ class TestDreamEngine(unittest.TestCase):
         self.assertEqual(hb["status"], "ok")
         self.assertEqual(hb["attempts"], 2)
         self.assertEqual(hb["reconcile_rc"], 0)
+        self.assertEqual(hb["post_hooks"], {"extract-failures.py": 0, "eval.py": 0})
         self.assertTrue(reconcile_marker.is_file())
+        self.assertTrue(hook_marker.is_file())
 
-        # Verify claude received disabled auto-memory, pinned model, and Phase 0 output.
+        # Verify claude received disabled auto-memory, pinned model, strict empty MCP, and Phase 0 output.
         cap = json.loads(captured_args.read_text(encoding="utf-8"))
         self.assertEqual(cap["disable_auto_mem"], "1")
-        self.assertIn("--model", cap["argv"])
-        model_idx = cap["argv"].index("--model")
-        self.assertEqual(cap["argv"][model_idx + 1], "opus")
-        prompt_idx = cap["argv"].index("-p")
-        self.assertIn("RECONCILED_ITEMS=2", cap["argv"][prompt_idx + 1])
+        self.assertEqual(cap["argv"][cap["argv"].index("--model") + 1], "opus")
+        self.assertIn("--strict-mcp-config", cap["argv"])
+        self.assertIn("RECONCILED_ITEMS=2", cap["argv"][cap["argv"].index("-p") + 1])
 
-        # Phase 4 deterministically rebuilt STM and journal L2 indexes.
+        # Phase 4 deterministically rebuilt STM and journal L2 indexes; Phase 5 wrote log + heartbeat.
         self.assertTrue((root / "short-term-memory" / "_index.md").is_file())
         self.assertTrue((root / "journal" / "_index.md").is_file())
-        # Phase 5 wrote fallback dream log + heartbeat.
         today = dt.date.today().isoformat()
         self.assertTrue((root / "logs" / f"dream-{today}.md").is_file())
-        self.assertTrue((root / "logs" / ".dream-heartbeat.json").is_file())
 
         # Second run inside 72h throttle window skips without invoking claude again.
         r_skip = self._run_paf_dream(
-            "--dir",
-            str(root),
-            "--claude-bin",
-            str(fake_claude),
-            "--retry-delay-sec",
-            "0",
+            "--dir", str(root),
+            "--claude-bin", str(fake_claude),
+            "--retry-delay-sec", "0",
+            "--skip-network-check",
+            "--no-notify",
             "--json",
         )
         self.assertEqual(r_skip.returncode, 0, r_skip.stdout + r_skip.stderr)
         self.assertEqual(json.loads(r_skip.stdout)["status"], "skipped_throttled")
         self.assertEqual(attempts_file.read_text(encoding="utf-8"), "2")
 
-        # --force overrides throttle window and runs claude again.
-        r_force = self._run_paf_dream(
-            "--dir",
-            str(root),
-            "--claude-bin",
-            str(fake_claude),
-            "--retry-delay-sec",
-            "0",
+        # A forced failing run must preserve `last_success_at` so throttle stays intact afterward.
+        failing_claude = write_executable(
+            self.tmp / "fail-once-claude",
+            "#!/usr/bin/env python3\nimport json\n"
+            "print(json.dumps({'is_error': True, 'api_error_status': 500, 'result': 'boom'}))\n",
+        )
+        r_force_fail = self._run_paf_dream(
+            "--dir", str(root),
+            "--claude-bin", str(failing_claude),
+            "--max-attempts", "1",
+            "--retry-delay-sec", "0",
+            "--skip-network-check",
+            "--no-notify",
             "--force",
+        )
+        self.assertEqual(r_force_fail.returncode, 1)
+        hb_after_fail = json.loads((root / "logs" / ".dream-heartbeat.json").read_text(encoding="utf-8"))
+        self.assertEqual(hb_after_fail["status"], "failed")
+        self.assertIn("last_success_at", hb_after_fail)
+
+        r_still_throttled = self._run_paf_dream(
+            "--dir", str(root),
+            "--claude-bin", str(fake_claude),
+            "--skip-network-check",
+            "--no-notify",
             "--json",
         )
-        self.assertEqual(r_force.returncode, 0, r_force.stdout + r_force.stderr)
-        self.assertEqual(attempts_file.read_text(encoding="utf-8"), "3")
+        self.assertEqual(r_still_throttled.returncode, 0)
+        self.assertEqual(json.loads(r_still_throttled.stdout)["status"], "skipped_throttled")
 
     def test_missing_claude_and_persistent_api_error_fail_loud(self) -> None:
         root = self._make_instance(style="code", dream_cfg={"throttle_hours": 72})
         r_missing = self._run_paf_dream(
-            "--dir",
-            str(root),
-            "--claude-bin",
-            str(self.tmp / "nonexistent-claude-bin"),
+            "--dir", str(root),
+            "--claude-bin", str(self.tmp / "nonexistent-claude-bin"),
+            "--skip-network-check",
+            "--no-notify",
         )
         self.assertEqual(r_missing.returncode, 1)
         self.assertIn("claude CLI not found", r_missing.stderr)
         hb_fail = json.loads((root / "logs" / ".dream-heartbeat.json").read_text(encoding="utf-8"))
         self.assertEqual(hb_fail["status"], "failed")
 
-        # Failed heartbeat must NOT activate throttle on the next run.
+        # With no prior successful run, failed heartbeat must NOT suppress retries.
         always_err = write_executable(
             self.tmp / "err-claude",
-            "#!/usr/bin/env python3\nprint('API Error: 529 overloaded')\n",
+            "#!/usr/bin/env python3\nimport json\n"
+            "print(json.dumps({'is_error': True, 'api_error_status': 529, 'result': 'overloaded'}))\n",
         )
         r_err = self._run_paf_dream(
-            "--dir",
-            str(root),
-            "--claude-bin",
-            str(always_err),
-            "--max-attempts",
-            "2",
-            "--retry-delay-sec",
-            "0",
+            "--dir", str(root),
+            "--claude-bin", str(always_err),
+            "--max-attempts", "2",
+            "--retry-delay-sec", "0",
+            "--skip-network-check",
+            "--no-notify",
         )
         self.assertEqual(r_err.returncode, 1)
         self.assertIn("FAILED after 2 attempt", r_err.stderr)
@@ -256,22 +313,20 @@ class TestDreamEngine(unittest.TestCase):
         self.assertEqual(hb_err["attempts"], 2)
 
     def test_custom_dream_log_preserved_nonzero_reconcile_continues_and_legacy_throttle(self) -> None:
-        # 1. Non-zero reconcile_cmd (e.g. missing .env credentials) is passed to prompt and does not abort dream,
-        #    and a custom dream log written by the model turn is preserved verbatim.
         today = dt.date.today().isoformat()
         bad_reconcile = self.tmp / "bad_reconcile.py"
         bad_reconcile.write_text("import sys\nsys.stderr.write('.env not found\\n')\nsys.exit(2)\n", encoding="utf-8")
         custom_claude = write_executable(
             self.tmp / "custom-claude",
             "#!/usr/bin/env python3\n"
+            "import json, sys\n"
             "from pathlib import Path\n"
-            "import sys\n"
             "prompt = sys.argv[sys.argv.index('-p') + 1]\n"
             "assert '.env not found' in prompt, prompt\n"
             f"log = Path('logs/dream-{today}.md')\n"
             "log.parent.mkdir(parents=True, exist_ok=True)\n"
             "log.write_text('# Custom Model Dream Log\\nKept intact.\\n', encoding='utf-8')\n"
-            "print('OK')\n",
+            "print(json.dumps({'is_error': False, 'api_error_status': None, 'result': 'done'}))\n",
         )
         root = self._make_instance(
             style="code",
@@ -284,6 +339,8 @@ class TestDreamEngine(unittest.TestCase):
             "--dir", str(root),
             "--claude-bin", str(custom_claude),
             "--retry-delay-sec", "0",
+            "--skip-network-check",
+            "--no-notify",
             "--json",
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -294,11 +351,13 @@ class TestDreamEngine(unittest.TestCase):
             "# Custom Model Dream Log\nKept intact.\n",
         )
 
-        # 2. Legacy instance with recent dream log and no heartbeat file yet still respects throttle_hours.
+        # Legacy instance with recent dream log and no heartbeat file yet still respects throttle_hours.
         (root / "logs" / ".dream-heartbeat.json").unlink()
         r_legacy = self._run_paf_dream(
             "--dir", str(root),
             "--claude-bin", str(custom_claude),
+            "--skip-network-check",
+            "--no-notify",
             "--json",
         )
         self.assertEqual(r_legacy.returncode, 0, r_legacy.stdout + r_legacy.stderr)

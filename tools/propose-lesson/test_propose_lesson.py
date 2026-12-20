@@ -6,7 +6,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -18,6 +17,7 @@ from pathlib import Path
 TOOL_DIR = Path(__file__).resolve().parent
 FACTORY_ROOT = TOOL_DIR.parent.parent
 PAF_BIN = FACTORY_ROOT / "bin" / "paf"
+REAL_GITHOOKS = FACTORY_ROOT / "framework" / "githooks"
 
 GIT_LOCAL_ENV_VARS = (
     "GIT_DIR",
@@ -72,7 +72,12 @@ class TestProposeLesson(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _init_factory_with_origin(self, name: str = "project-agent-factory") -> tuple[Path, Path]:
+    def _init_factory_with_origin(
+        self,
+        name: str = "project-agent-factory",
+        *,
+        unit_cmd: str = "python3 -c \"print('ok')\"",
+    ) -> tuple[Path, Path]:
         origin = self.tmp / f"{name}.git"
         subprocess.run(["git", "init", "-q", "--bare", str(origin)], env=clean_env(), check=True)
         repo = self.tmp / name
@@ -80,6 +85,8 @@ class TestProposeLesson(unittest.TestCase):
         git(repo, "init", "-q", "-b", "main")
         git(repo, "config", "user.email", "test@example.test")
         git(repo, "config", "user.name", "Test")
+        # Wire the real factory githooks so every push exercises framework/githooks/pre-push.
+        git(repo, "config", "core.hooksPath", str(REAL_GITHOOKS))
         (repo / "lessons-inbox").mkdir()
         (repo / "lessons-inbox" / "README.md").write_text("# Inbox\n", encoding="utf-8")
         (repo / "CORE.md").write_text("1. Human only.\n", encoding="utf-8")
@@ -89,7 +96,7 @@ class TestProposeLesson(unittest.TestCase):
                     "zone": "autonomous",
                     "default_branch": "main",
                     "dune_lint": {"enabled": True},
-                    "commands": {"unit_test": ["python3 -c \"print('ok')\""]},
+                    "commands": {"unit_test": [unit_cmd]},
                 }
             )
             + "\n",
@@ -110,7 +117,7 @@ class TestProposeLesson(unittest.TestCase):
             check=False,
         )
 
-    def test_ephemeral_worktree_submission_leaves_human_checkout_untouched(self) -> None:
+    def test_ephemeral_worktree_submission_runs_real_prepush_and_protects_local_branches(self) -> None:
         repo, origin = self._init_factory_with_origin("personal-agent-factory")
         # Dirty human checkout on a separate feature branch must remain completely untouched.
         git(repo, "checkout", "-q", "-b", "wip/human-work")
@@ -159,8 +166,7 @@ class TestProposeLesson(unittest.TestCase):
         local_branches = git(repo, "branch", "--format=%(refname:short)").stdout.splitlines()
         self.assertNotIn("lesson/iic/reset-offset-before-rollback", local_branches)
 
-        # Remote origin holds the pushed branch with ONLY the position-free inbox file
-        # matching personal-agent-factory's frontmatter contract.
+        # Remote origin holds the pushed branch with ONLY the position-free inbox file.
         today = dt.date.today().isoformat()
         expected_rel = f"lessons-inbox/{today}-iic-reset-offset-before-rollback.md"
         diff_files = subprocess.run(
@@ -209,7 +215,54 @@ class TestProposeLesson(unittest.TestCase):
         self.assertIn("already exists on origin", r_dup.stderr)
         self.assertFalse(outbox.exists())
 
-    def test_offline_gh_failure_queues_outbox_cleans_remote_and_flushes_on_recovery(self) -> None:
+        # Pre-existing local branch with unmerged commits must NOT be force-deleted.
+        git(repo, "branch", "lesson/iic/keep-my-local-branch", "main")
+        r_local_dup = self._run(
+            "--kind", "scaffold-pattern",
+            "--instance", "iic",
+            "--slug", "keep-my-local-branch",
+            "--source", "iic dream 2026-12-20",
+            "--provenance-untrusted", "no",
+            "--body-file", str(body_file),
+            "--factory-dir", str(repo),
+            "--outbox-dir", str(outbox),
+            "--gh-bin", str(stub_gh),
+        )
+        self.assertEqual(r_local_dup.returncode, 1)
+        self.assertIn("local branch 'lesson/iic/keep-my-local-branch' already exists", r_local_dup.stderr)
+        self.assertIn(
+            "lesson/iic/keep-my-local-branch",
+            git(repo, "branch", "--format=%(refname:short)").stdout.splitlines(),
+        )
+
+    def test_prepush_verification_failure_fails_fast_without_queuing(self) -> None:
+        repo, _ = self._init_factory_with_origin(
+            "failing-verify-factory",
+            unit_cmd="python3 -c \"import sys; sys.exit(1)\"",
+        )
+        body_file = self.tmp / "lesson.md"
+        body_file.write_text("# Broken repo test\n", encoding="utf-8")
+        outbox = self.tmp / "outbox"
+        gh_log = self.tmp / "gh-unused.json"
+        stub_gh = write_stub_gh(self.tmp / "gh", log_file=gh_log)
+
+        r_fail = self._run(
+            "--kind", "runtime-rule",
+            "--instance", "iic",
+            "--slug", "prepush-reject-test",
+            "--source", "iic dream 2026-12-20",
+            "--provenance-untrusted", "no",
+            "--body-file", str(body_file),
+            "--factory-dir", str(repo),
+            "--outbox-dir", str(outbox),
+            "--gh-bin", str(stub_gh),
+        )
+        self.assertEqual(r_fail.returncode, 1)
+        self.assertIn("pre-push verification", r_fail.stderr)
+        self.assertFalse(outbox.exists())
+        self.assertFalse(gh_log.exists())
+
+    def test_offline_gh_failure_queues_disambiguates_quarantines_and_flushes(self) -> None:
         repo, origin = self._init_factory_with_origin("project-agent-factory")
         body_file = self.tmp / "lesson.md"
         body_file.write_text("# Keep lock retries below run duration\n\nDetails.\n", encoding="utf-8")
@@ -217,7 +270,7 @@ class TestProposeLesson(unittest.TestCase):
         gh_log = self.tmp / "gh-fail.json"
         failing_gh = write_stub_gh(self.tmp / "gh-fail", log_file=gh_log, exit_code=1)
 
-        # First attempt: gh fails -> remote branch is rolled back, proposal is queued (exit 3), main untouched.
+        # First attempt: gh fails -> remote branch rolled back, proposal queued (exit 3).
         r_fail = self._run(
             "--kind", "runtime-rule",
             "--instance", "lis",
@@ -231,10 +284,25 @@ class TestProposeLesson(unittest.TestCase):
             "--json",
         )
         self.assertEqual(r_fail.returncode, 3, r_fail.stdout + r_fail.stderr)
-        q_payload = json.loads(r_fail.stdout)
-        self.assertEqual(q_payload["status"], "queued_outbox")
-        queued_files = list(outbox.glob("*.json"))
-        self.assertEqual(len(queued_files), 1)
+        self.assertEqual(len(list(outbox.glob("*.json"))), 1)
+
+        # Second same-day queue for same slug with revised body must NOT overwrite the first file.
+        body_file2 = self.tmp / "lesson2.md"
+        body_file2.write_text("# Revised body for same-day queue\n", encoding="utf-8")
+        r_fail2 = self._run(
+            "--kind", "runtime-rule",
+            "--instance", "lis",
+            "--slug", "lock-retry-cap",
+            "--source", "lis dream 2026-12-20, journal/2026-12-20-lock-v2.md",
+            "--provenance-untrusted", "no",
+            "--body-file", str(body_file2),
+            "--factory-dir", str(repo),
+            "--outbox-dir", str(outbox),
+            "--gh-bin", str(failing_gh),
+            "--json",
+        )
+        self.assertEqual(r_fail2.returncode, 3)
+        self.assertEqual(len(list(outbox.glob("*.json"))), 2)
 
         # Orphan remote branch was cleaned up so later flush will not collide.
         remote_heads = subprocess.run(
@@ -246,7 +314,10 @@ class TestProposeLesson(unittest.TestCase):
         ).stdout
         self.assertNotIn("lesson/lis/lock-retry-cap", remote_heads)
 
-        # Flush while still failing preserves outbox file and exits 1 (never drops queued work).
+        # Corrupt JSON in outbox is quarantined cleanly during flush without blocking valid items.
+        (outbox / "0000-corrupt.json").write_text("{not-json", encoding="utf-8")
+
+        # Flush while gh is still failing preserves valid outbox files, quarantines corrupt file, exits 1.
         r_flush_fail = self._run(
             "--flush-outbox",
             "--outbox-dir", str(outbox),
@@ -254,9 +325,12 @@ class TestProposeLesson(unittest.TestCase):
             "--json",
         )
         self.assertEqual(r_flush_fail.returncode, 1)
-        self.assertEqual(len(list(outbox.glob("*.json"))), 1)
+        fail_summary = json.loads(r_flush_fail.stdout)
+        self.assertEqual(fail_summary["quarantined"], 1)
+        self.assertEqual(fail_summary["failed"], 2)
+        self.assertTrue((outbox / "quarantine" / "0000-corrupt.json").is_file())
 
-        # Recovery: --flush-outbox with healthy gh submits the PR and deletes the queued file.
+        # Recovery: first valid item flushes cleanly; second item with duplicate remote slug quarantines cleanly -> exit 0!
         good_log = self.tmp / "gh-ok.json"
         good_gh = write_stub_gh(self.tmp / "gh-ok", log_file=good_log, exit_code=0, url="https://example.test/pr/99")
         r_flush = self._run(
@@ -268,6 +342,7 @@ class TestProposeLesson(unittest.TestCase):
         self.assertEqual(r_flush.returncode, 0, r_flush.stdout + r_flush.stderr)
         flushed = json.loads(r_flush.stdout)
         self.assertEqual(flushed["flushed"], 1)
+        self.assertEqual(flushed["quarantined"], 1)
         self.assertEqual(flushed["failed"], 0)
         self.assertEqual(list(outbox.glob("*.json")), [])
 
@@ -280,7 +355,7 @@ class TestProposeLesson(unittest.TestCase):
         ).stdout
         self.assertIn("lesson/lis/lock-retry-cap", remote_heads_after)
 
-        # Offline fetch failure (unreachable origin URL) also queues to outbox cleanly with exit 3.
+        # Offline fetch failure (unreachable origin URL) queues cleanly with exit 3.
         git(repo, "remote", "set-url", "origin", str(self.tmp / "missing-origin.git"))
         r_offline_git = self._run(
             "--kind", "runtime-rule",
@@ -297,7 +372,7 @@ class TestProposeLesson(unittest.TestCase):
         self.assertEqual(r_offline_git.returncode, 3)
         self.assertEqual(len(list(outbox.glob("*.json"))), 1)
 
-    def test_validation_rejects_core_target_undated_source_and_bad_slug_and_supports_dry_run(self) -> None:
+    def test_validation_rejects_core_target_undated_source_bad_slug_and_quotes_yaml_indicators(self) -> None:
         repo, _ = self._init_factory_with_origin("project-agent-factory")
         body_file = self.tmp / "lesson.md"
         body_file.write_text("# Valid lesson\n", encoding="utf-8")
@@ -324,7 +399,7 @@ class TestProposeLesson(unittest.TestCase):
             "--kind", "runtime-rule",
             "--instance", "iic",
             "--slug", "dry-preview",
-            "--source", "iic dream 2026-12-20",
+            "--source", "@ops dream 2026-12-20",
             "--provenance-untrusted", "no",
             "--body-file", str(body_file),
             "--factory-dir", str(repo),
@@ -334,7 +409,7 @@ class TestProposeLesson(unittest.TestCase):
         self.assertEqual(r_dry.returncode, 0, r_dry.stdout + r_dry.stderr)
         preview = json.loads(r_dry.stdout)
         self.assertEqual(preview["status"], "dry_run")
-        self.assertIn("instance: iic", preview["content"])
+        self.assertIn('source: "@ops dream 2026-12-20"', preview["content"])
 
 
 if __name__ == "__main__":

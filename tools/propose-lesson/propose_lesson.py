@@ -6,7 +6,7 @@ Routes `--kind runtime-rule` to `project-agent-factory/lessons-inbox/` and
 
 Exit codes:
   0  PR created, dry-run succeeded, or outbox flushed cleanly
-  1  Validation, collision, or flush failure
+  1  Validation, collision, pre-push verification failure, or flush failure
   3  Network/push/gh unavailable; proposal queued atomically to offline outbox
 
 Usage:
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -33,6 +34,7 @@ from typing import Any
 TOOL_DIR = Path(__file__).resolve().parent
 FACTORY_ROOT = TOOL_DIR.parent.parent
 DEFAULT_OUTBOX_DIR = Path.home() / ".local" / "state" / "paf" / "outbox"
+DEFAULT_PUSH_TIMEOUT_SEC = 600
 EXIT_QUEUED_OUTBOX = 3
 
 KIND_TO_REPO = {
@@ -42,6 +44,12 @@ KIND_TO_REPO = {
 SAFE_INSTANCE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
 ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+PRE_PUSH_FAILURE_MARKERS = (
+    "[pre-push]",
+    "verification failed",
+    "not pushing",
+    "pre-push hook declined",
+)
 GIT_LOCAL_ENV_VARS = (
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -54,7 +62,7 @@ GIT_LOCAL_ENV_VARS = (
 
 
 class ValidationError(ValueError):
-    """Input or policy violation that must fail immediately without queuing."""
+    """Input, policy, collision, or pre-push verification error that must fail fast."""
 
 
 class TransportError(RuntimeError):
@@ -109,7 +117,11 @@ def _check_single_line(field: str, value: str) -> str:
 
 
 def _yaml_scalar(value: str) -> str:
-    if any(ch in value for ch in (":", "#", '"', "'", "[", "]", "{", "}")) or value[0] in ("-", "*", "&", "!", "?"):
+    needs_quote = (
+        any(ch in value for ch in (":", "#", '"', "'", "[", "]", "{", "}"))
+        or value[0] in ("-", "*", "&", "!", "?", "@", "`", "|", ">", "%", ",")
+    )
+    if needs_quote:
         escaped = value.replace("\\", "\\\\").replace('"', '\\"')
         return f'"{escaped}"'
     return value
@@ -249,13 +261,19 @@ def submit_in_ephemeral_worktree(
     today: dt.date,
     author_family: str | None = None,
     gh_bin: str = "gh",
+    push_timeout_sec: int = DEFAULT_PUSH_TIMEOUT_SEC,
 ) -> dict[str, Any]:
     branch = f"lesson/{proposal['instance']}/{proposal['slug']}"
     inbox_rel = f"lessons-inbox/{today.isoformat()}-{proposal['instance']}-{proposal['slug']}.md"
     default_branch = _detect_default_branch(factory_dir)
 
-    # Check remote branch collision first; transport failures queue to outbox while true
-    # branch collisions fail fast without queuing duplicates.
+    # Refuse to overwrite an existing local branch that may hold unmerged human/prior commits.
+    if _git(factory_dir, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0:
+        raise ValidationError(
+            f"local branch '{branch}' already exists; delete or rename it before reusing this slug"
+        )
+
+    # Check remote branch collision; transport failures queue to outbox while true collisions fail fast.
     ls_rem = _git(factory_dir, "ls-remote", "--heads", "origin", branch)
     if ls_rem.returncode != 0:
         raise TransportError(
@@ -278,14 +296,6 @@ def submit_in_ephemeral_worktree(
     pr_opened = False
 
     try:
-        # Remove any stale local branch with the same name before creating the ephemeral worktree.
-        if _git(factory_dir, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0:
-            del_old = _git(factory_dir, "branch", "-D", branch)
-            if del_old.returncode != 0:
-                raise ValidationError(
-                    f"local branch '{branch}' is checked out elsewhere and cannot be reused"
-                )
-
         wt_add = _git(
             factory_dir,
             "worktree",
@@ -322,11 +332,15 @@ def submit_in_ephemeral_worktree(
             raise ValidationError("failed to resolve ephemeral worktree HEAD sha")
         head_sha = sha_res.stdout.strip()
 
-        push_res = _git(wt_dir, "push", "-u", "origin", branch)
+        # Respect the repository's pre-push verification hook (never pass --no-verify) with
+        # enough timeout headroom for full factory verification suites.
+        push_res = _git(wt_dir, "push", "-u", "origin", branch, timeout=max(60, int(push_timeout_sec)))
         if push_res.returncode != 0:
-            raise TransportError(
-                f"git push origin {branch} failed: {(push_res.stderr or push_res.stdout).strip()[:300]}"
-            )
+            combined_push = ((push_res.stdout or "") + "\n" + (push_res.stderr or "")).strip()
+            lower_push = combined_push.lower()
+            if any(marker in lower_push for marker in PRE_PUSH_FAILURE_MARKERS):
+                raise ValidationError(f"git push rejected by pre-push verification: {combined_push[-400:]}")
+            raise TransportError(f"git push origin {branch} failed: {combined_push[-400:]}")
         remote_pushed = True
 
         pr_body = render_pr_body(proposal, inbox_rel, head_sha, author_family=author_family)
@@ -375,7 +389,7 @@ def submit_in_ephemeral_worktree(
         # and never let cleanup transport errors mask the primary error or skip temp removal.
         if remote_pushed and not pr_opened:
             try:
-                _git(factory_dir, "push", "origin", "--delete", branch)
+                _git(factory_dir, "push", "origin", "--delete", branch, timeout=max(60, int(push_timeout_sec)))
             except TransportError:
                 pass
         if worktree_created:
@@ -402,8 +416,20 @@ def queue_to_outbox(
     reason: str,
 ) -> Path:
     outbox_dir = outbox_dir.expanduser().resolve()
-    filename = f"{today.isoformat()}-{proposal['instance']}-{proposal['slug']}.json"
-    dest = outbox_dir / filename
+    outbox_dir.mkdir(parents=True, exist_ok=True)
+    base_name = f"{today.isoformat()}-{proposal['instance']}-{proposal['slug']}"
+    dest = outbox_dir / f"{base_name}.json"
+    if dest.exists():
+        # Disambiguate same-day proposals sharing a slug instead of silently overwriting prior work.
+        now_stamp = dt.datetime.now(dt.timezone.utc).strftime("%H%M%S")
+        digest = hashlib.sha256(
+            json.dumps(proposal, sort_keys=True).encode("utf-8")
+        ).hexdigest()[:6]
+        dest = outbox_dir / f"{base_name}-{now_stamp}-{digest}.json"
+        counter = 1
+        while dest.exists():
+            dest = outbox_dir / f"{base_name}-{now_stamp}-{digest}-{counter}.json"
+            counter += 1
     record = {
         "schema_version": 1,
         "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -417,11 +443,29 @@ def queue_to_outbox(
     return dest
 
 
-def flush_outbox(outbox_dir: Path, *, gh_bin: str = "gh", as_json: bool = False) -> int:
+def _quarantine_outbox_item(item_path: Path, reason: str) -> Path:
+    q_dir = item_path.parent / "quarantine"
+    q_dir.mkdir(parents=True, exist_ok=True)
+    dest = q_dir / item_path.name
+    if dest.exists():
+        dest = q_dir / f"{item_path.stem}-{int(dt.datetime.now(dt.timezone.utc).timestamp())}.json"
+    shutil.move(str(item_path), str(dest))
+    note = dest.with_suffix(".reason.txt")
+    note.write_text(reason + "\n", encoding="utf-8")
+    return dest
+
+
+def flush_outbox(
+    outbox_dir: Path,
+    *,
+    gh_bin: str = "gh",
+    push_timeout_sec: int = DEFAULT_PUSH_TIMEOUT_SEC,
+    as_json: bool = False,
+) -> int:
     outbox_dir = outbox_dir.expanduser().resolve()
     if not outbox_dir.is_dir():
         if as_json:
-            print(json.dumps({"status": "empty", "flushed": 0, "failed": 0, "items": []}))
+            print(json.dumps({"status": "empty", "flushed": 0, "failed": 0, "quarantined": 0, "items": []}))
         else:
             print(f"OUTBOX_EMPTY: {outbox_dir}")
         return 0
@@ -429,16 +473,19 @@ def flush_outbox(outbox_dir: Path, *, gh_bin: str = "gh", as_json: bool = False)
     files = sorted(outbox_dir.glob("*.json"))
     if not files:
         if as_json:
-            print(json.dumps({"status": "empty", "flushed": 0, "failed": 0, "items": []}))
+            print(json.dumps({"status": "empty", "flushed": 0, "failed": 0, "quarantined": 0, "items": []}))
         else:
             print(f"OUTBOX_EMPTY: {outbox_dir}")
         return 0
 
     flushed: list[dict[str, Any]] = []
     failed: list[dict[str, Any]] = []
+    quarantined: list[dict[str, Any]] = []
     for item_path in files:
         try:
             rec = json.loads(item_path.read_text(encoding="utf-8"))
+            if not isinstance(rec, dict) or not isinstance(rec.get("proposal"), dict):
+                raise ValidationError("corrupt outbox record: missing proposal object")
             proposal = validate_proposal(**rec["proposal"])
             factory_dir = resolve_factory_dir(
                 proposal["kind"],
@@ -451,25 +498,33 @@ def flush_outbox(outbox_dir: Path, *, gh_bin: str = "gh", as_json: bool = False)
                 today=item_date,
                 author_family=rec.get("author_family"),
                 gh_bin=gh_bin,
+                push_timeout_sec=push_timeout_sec,
             )
             item_path.unlink()
             flushed.append({"file": item_path.name, **res})
-        except (OSError, ValueError, KeyError, ValidationError, TransportError) as exc:
+        except (ValueError, KeyError, TypeError, ValidationError) as exc:
+            q_path = _quarantine_outbox_item(item_path, str(exc))
+            quarantined.append({"file": item_path.name, "quarantined_to": str(q_path), "error": str(exc)})
+        except (OSError, TransportError) as exc:
             failed.append({"file": item_path.name, "error": str(exc)})
 
     summary = {
         "status": "ok" if not failed else "partial_failure",
         "flushed": len(flushed),
         "failed": len(failed),
+        "quarantined": len(quarantined),
         "items": flushed,
+        "quarantined_items": quarantined,
         "errors": failed,
     }
     if as_json:
         print(json.dumps(summary, indent=2))
     else:
-        print(f"OUTBOX_FLUSH: flushed={len(flushed)} failed={len(failed)}")
+        print(f"OUTBOX_FLUSH: flushed={len(flushed)} failed={len(failed)} quarantined={len(quarantined)}")
         for err in failed:
             print(f"  FAIL {err['file']}: {err['error']}", file=sys.stderr)
+        for q in quarantined:
+            print(f"  QUARANTINED {q['file']}: {q['error']}", file=sys.stderr)
     return 0 if not failed else 1
 
 
@@ -487,6 +542,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--outbox-dir", type=Path, default=DEFAULT_OUTBOX_DIR)
     parser.add_argument("--author-family", choices=("claude", "gemini", "openai"), default=None)
     parser.add_argument("--gh-bin", default="gh")
+    parser.add_argument("--push-timeout-sec", type=int, default=DEFAULT_PUSH_TIMEOUT_SEC)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--flush-outbox", action="store_true")
     parser.add_argument("--json", action="store_true", dest="as_json")
@@ -496,7 +552,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.flush_outbox:
-        return flush_outbox(args.outbox_dir, gh_bin=args.gh_bin, as_json=args.as_json)
+        return flush_outbox(
+            args.outbox_dir,
+            gh_bin=args.gh_bin,
+            push_timeout_sec=args.push_timeout_sec,
+            as_json=args.as_json,
+        )
 
     missing = [
         flag
@@ -560,6 +621,7 @@ def main(argv: list[str] | None = None) -> int:
             today=today,
             author_family=args.author_family,
             gh_bin=args.gh_bin,
+            push_timeout_sec=args.push_timeout_sec,
         )
         if args.as_json:
             print(json.dumps(res, indent=2))
