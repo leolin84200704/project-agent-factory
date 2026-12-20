@@ -1,28 +1,7 @@
 #!/usr/bin/env python3
-"""Ceiling on what an agent repository loads at session start.
+"""Standalone bootstrap byte/char/word budget gate declared in `.agent-verify.json`.
 
-Every session pays the always-loaded set on turn one, and nothing else in a memory
-repository costs tokens per session, so this is the one size that regresses without
-anyone noticing. Rules duplicated from a globally loaded L0 file are the usual cause:
-they get paid for twice and no reader can tell.
-
-The set, byte ceiling, and optional per-file character or word limits are declared per
-repository in `.agent-verify.json`:
-
-    "bootstrap": {
-      "ceiling_bytes": 26000,
-      "files": ["CORE.md", "AGENTS.md"],
-      "file_limits": {
-        "CORE.md": {"max_cjk_chars": 200, "max_en_words": 150}
-      }
-    }
-
-This file is standalone on purpose. It imports nothing from the factory, so an instance
-repository whose CI clones only itself can run a verbatim copy. The canonical version
-lives at `project-agent-factory/framework/checks/bootstrap_budget.py`.
-
-Usage:
-  python3 bootstrap_budget.py --repo .
+Kept stdlib-only with zero factory imports so instance repos can run a verbatim copy in CI.
 """
 
 from __future__ import annotations

@@ -1,16 +1,5 @@
 #!/usr/bin/env python3
-"""Synchronize global Claude Code and Antigravity harness configuration from one source.
-
-Reads `CORE.md` (read-only) from `project-agent-factory` and generates identical global
-bootstrap instructions for `~/.claude/CLAUDE.md` and
-`~/.gemini/config/plugins/personal-agent/rules/AGENTS.md`, while wiring the shared
-`session_start_router.py` and `block-core-l0-edits.sh` hooks idempotently.
-
-Usage:
-  python3 framework/harness/sync_harnesses.py            # apply updates to $HOME
-  python3 framework/harness/sync_harnesses.py --check    # exit 1 if any target drifted
-  python3 framework/harness/sync_harnesses.py --home DIR # hermetic test target
-"""
+"""Synchronize global Claude Code and Antigravity harness files from read-only `CORE.md`."""
 
 from __future__ import annotations
 

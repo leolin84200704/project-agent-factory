@@ -1,36 +1,7 @@
 #!/usr/bin/env python3
-"""Weekly read-only health report across the agent fleet.
+"""Read-only fleet health and bloat report measured against `origin/<default-branch>`.
 
-This measures and reports. It never deletes, never edits, and never opens a PR. A
-recurring job whose purpose is deletion creates pressure to find something to delete,
-and the irreversible class is real: distilled dream reports and ingest state live only
-on disk, outside git. So the cadence detects, and slimming stays a reviewed change.
-
-What it flags per repository:
-  - session-start load over, or close to, the ceiling declared in `.agent-verify.json`
-  - a large always-loaded set with no ceiling declared at all
-  - local branches already merged into the default branch and never pruned
-  - extra git worktrees left behind
-  - a consolidation pipeline that has stopped producing dream logs
-  - a local checkout far behind its remote, or carrying many uncommitted changes
-  - lesson pull requests queued against a factory repository and never consumed
-
-Everything that can be is measured against `origin/<default-branch>` after an explicit
-fetch. A survey of local working trees reports the state of the clone rather than the
-state of the fleet: this job once reported an agent as four weeks stale when its remote
-carried a dream log from three days earlier and the local checkout was 1,292 commits
-behind. Where a repository gitignores the evidence a check needs, the row says `unknown`
-and never `clean`, because a survey that reads absence of evidence as health inverts its
-own purpose.
-
-`mind-state` is excluded unconditionally. Its contents are off limits to every other
-agent, and that includes a size survey.
-
-Usage:
-  python3 fleet-bloat-report.py                      # markdown to stdout
-  python3 fleet-bloat-report.py --json
-  python3 fleet-bloat-report.py --notify             # Telegram, only if something is flagged
-  python3 fleet-bloat-report.py --no-fetch           # skip network, mark remote reads unknown
+Never edits or deletes; marks gitignored/unreachable evidence `unknown` (never `clean`) and unconditionally skips private repos.
 """
 
 from __future__ import annotations
@@ -135,15 +106,7 @@ def git(repo: Path, *args: str) -> str:
 
 
 def git_ok(repo: Path, *args: str, timeout: int = 60) -> tuple[bool, str]:
-    """Like `git`, but says whether the command succeeded.
-
-    The plain helper collapses "the command failed" into "the output was empty", which is
-    the shape that turns a broken run into a clean-looking report. Checks whose answer
-    depends on telling those two apart use this one.
-
-    `GIT_TERMINAL_PROMPT=0` turns a credential prompt into an error. Without it a scheduled
-    run against a remote whose credentials expired blocks on stdin forever.
-    """
+    """Run git with GIT_TERMINAL_PROMPT=0 and return `(ok, stdout)` so failures never look like empty output."""
     try:
         proc = subprocess.run(
             ["git", "-C", str(repo), *args],
@@ -165,11 +128,7 @@ def fetch_origin(repo: Path, branch: str) -> bool:
 
 
 def parse_iso_date(text: str) -> date | None:
-    """A malformed date must cost one row, never the whole report.
-
-    `logs/dream-2026-99-99.md` is a plausible typo and `date.fromisoformat` raises on it,
-    which would abort the survey of every remaining repository.
-    """
+    """Return ISO date or None so one malformed filename never aborts the fleet scan."""
     try:
         return date.fromisoformat(text)
     except ValueError:
@@ -177,12 +136,7 @@ def parse_iso_date(text: str) -> date | None:
 
 
 def remote_file(repo: Path, branch: str, rel: str) -> str | None:
-    """Contents of a file as `origin/<branch>` has it, or None if it cannot be read there.
-
-    None covers both "not tracked on the remote" and "the read failed", which every caller
-    resolves the same way: fall back to the working tree. Several repositories gitignore
-    `.agent-factory/`, so on those the local copy is the only copy there is.
-    """
+    """Read `origin/<branch>:<rel>`, returning None when missing or unreadable so callers fall back to local."""
     ok, body = git_ok(repo, "show", f"origin/{branch}:{rel}")
     return body if ok else None
 
@@ -204,15 +158,7 @@ def cadence_from_instance(text: str) -> int | None:
 
 
 def declared_dream_cadence(repo: Path, branch: str, remote_ok: bool) -> int | None:
-    """Hours between consolidation runs, as the repository declares them.
-
-    Read from `origin/<branch>` first: a clone that has not pulled for a month would
-    otherwise be measured against a cadence the fleet has since changed. The working tree
-    is the fallback, not the authority.
-
-    The cadence currently lives in bash inside each `run-dream.sh`, where no other process
-    can read it, so most repositories return None and are measured against the default.
-    """
+    """Read declared dream cadence hours from `origin/<branch>` first, falling back to working tree."""
     sources: list[str] = []
     if remote_ok:
         remote = remote_file(repo, branch, ".agent-factory/instance.json")
@@ -414,12 +360,7 @@ def inspect_host_drift(
 
 
 def dream_state(repo: Path, branch: str, remote_ok: bool) -> dict:
-    """Days since the newest dream log, and how much of that this host can actually see.
-
-    Visibility is part of the answer. Several repositories gitignore `logs/`, so their dream
-    history exists only on the machine that produced it and a survey from anywhere else can
-    say nothing about them.
-    """
+    """Return days since newest dream log plus visibility (`remote`/`local`/`unknown` when logs are gitignored)."""
     if not runs_dream_pipeline(repo, branch, remote_ok):
         return {"runs_dream": False, "visibility": "n/a", "days": None, "cadence": None}
 
@@ -493,15 +434,7 @@ UNREACHABLE_BACKLOG = {"reachable": False, "count": None, "oldest_days": None}
 
 
 def lesson_backlog(repo: Path) -> dict:
-    """Open `lesson/*` pull requests queued against a factory repository.
-
-    Producers emit these continuously; a consumer runs weekly. The depth and the age of the
-    oldest are the two numbers that say whether the consumer is keeping up, and they used to
-    be visible to nobody.
-
-    Every way this can fail returns `reachable: False` rather than raising. A missing `gh` on
-    launchd's PATH or a stalled network must cost this one column, not the whole survey.
-    """
+    """Return open `lesson/*` PR count and age, or UNREACHABLE_BACKLOG on gh/network failure."""
     try:
         proc = subprocess.run(
             ["gh", "pr", "list", "--state", "open", "--limit", "200",
@@ -728,13 +661,7 @@ def survey(
 
 
 def is_repository_root(child: Path) -> bool:
-    """True only for a real repository root, never a linked worktree or submodule.
-
-    A linked worktree carries `.git` as a *file* pointing into its parent repository, so
-    treating one as a repository would survey the same repo twice under a different
-    directory name. That also defeats the hard boundary: a linked worktree of an excluded
-    repository lives under whatever name it was created with.
-    """
+    """True only for a primary repo root (`.git` dir), excluding linked worktrees and submodules."""
     dot_git = child / ".git"
     if not dot_git.is_dir():
         return False
@@ -853,13 +780,7 @@ def load_env_file(env_file: Path) -> None:
 
 
 def notify(rows: list[dict], env_file: Path | None, api_base: str) -> bool | None:
-    """Push if anything is flagged, and report what actually happened.
-
-    The return value feeds the heartbeat, so it has to distinguish three outcomes: True for a
-    confirmed delivery, False for a failure, rejection or missing credentials, and None for a
-    quiet week where nothing was sent. Collapsing those is how a heartbeat ends up recording
-    a healthy push through the exact network outage it exists to surface.
-    """
+    """Notify Telegram if flagged; return True (delivered), False (error/no creds), or None (nothing flagged)."""
     flagged = [r for r in rows if r["flags"]]
     if not flagged:
         print("notify: nothing flagged, no message sent")
@@ -896,12 +817,7 @@ def notify(rows: list[dict], env_file: Path | None, api_base: str) -> bool | Non
 
 
 def write_heartbeat(path: str, **fields: object) -> None:
-    """Record that this run happened, for a witness outside launchd and Telegram.
-
-    When the job dies on a machine that woke with no network, nothing reports it: the push
-    is best effort and the logs are only read when someone suspects a problem. An
-    interactive session reading this file's age is the one observer independent of both.
-    """
+    """Write JSON heartbeat timestamp outside launchd/Telegram so interactive sessions can detect silent job death."""
     target = Path(path).expanduser()
     try:
         target.parent.mkdir(parents=True, exist_ok=True)

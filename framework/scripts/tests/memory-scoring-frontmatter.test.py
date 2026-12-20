@@ -1,18 +1,5 @@
 #!/usr/bin/env python3
-"""Regression and behavioral test suite for framework/scripts/memory_scoring.py.
-
-Covers:
-1. Idempotent write_frontmatter() separator handling (no blank-line growth).
-2. Summary and status clamping in _index.md (<=160 chars single-line summary,
-   <=40 chars status, stripping historical context tails) WITHOUT mutating L3 files.
-3. Unified instance.json support (canonical + alias keys) for both 'code' and 'personal'.
-4. Deterministic journal/_index.md generation sorted newest-first + bounded row cap.
-5. PyYAML-absent fallback safety: multiline block scalars, escaped quotes, and
-   surgical block-list `links:` replacement without orphaned `- item` lines.
-6. Backward-compatible `eval.py` import and `collect()` execution.
-
-Run: python3 framework/scripts/tests/memory-scoring-frontmatter.test.py
-"""
+"""Regression tests for `framework/scripts/memory_scoring.py`."""
 
 from __future__ import annotations
 

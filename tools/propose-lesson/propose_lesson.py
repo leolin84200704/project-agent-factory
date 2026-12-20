@@ -1,20 +1,5 @@
 #!/usr/bin/env python3
-"""Submit universal lessons via ephemeral git worktrees without touching human checkouts.
-
-Routes `--kind runtime-rule` to `project-agent-factory/lessons-inbox/` and
-`--kind scaffold-pattern` to `personal-agent-factory/lessons-inbox/`.
-
-Exit codes:
-  0  PR created, dry-run succeeded, or outbox flushed cleanly
-  1  Validation, collision, pre-push verification failure, or flush failure
-  3  Network/push/gh unavailable; proposal queued atomically to offline outbox
-
-Usage:
-  paf propose-lesson --kind runtime-rule --instance iic --slug check-offset \\
-    --source "iic dream 2026-12-20, journal/2026-12-19-offset.md" \\
-    --provenance-untrusted no --body-file /tmp/lesson.md
-  paf propose-lesson --flush-outbox
-"""
+"""Submit cross-instance lessons via ephemeral git worktree PRs (exit 3 queues offline outbox)."""
 
 from __future__ import annotations
 

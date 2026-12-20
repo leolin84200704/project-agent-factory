@@ -1,0 +1,17 @@
+name: rule-hygiene
+description: Enforce markdown size ceilings, per-bullet caps, enforced-by brevity, incident-story bans, and forbidden legacy paths in CI.
+version: 1.0.0
+owner: project-agent-factory
+trigger: pre-push and CI verification via paf verify
+entrypoint: framework/checks/rule_hygiene.py
+tests:
+  - framework/checks/tests/test_rule_hygiene.py
+inputs:
+  - .agent-verify.json rule_hygiene contract and tracked markdown files
+outputs:
+  - deterministic pass/fail report with line-level violations
+used_by:
+  - paf verify lint and post_merge_check
+  - GitHub Actions CI
+reversibility: reversible
+limitations: Checks only tracked markdown files and rules declared in .agent-verify.json.

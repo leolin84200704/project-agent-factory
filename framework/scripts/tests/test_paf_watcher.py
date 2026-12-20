@@ -848,17 +848,8 @@ def main() -> int:
     else:
         print("PASS 3 paf-claim lock prevents cross-Mac duplicate reviews and recovers cleanly after TTL expiry")
 
-    # 4 & 5 & 6: End-to-end `watch-prs --once` with mocked GitHub bus + mocked `claude` and `agy` binaries:
-    #   - ETag 304 idle tick makes 0 PR detail calls and 0 LLM calls
-    #   - `personal-mac` skips `request_changes` fix & `merge-consensus` on a `work-mac`-authored PR (no git push fight!)
-    #   - `personal-mac` claims & runs `agy` (`gemini`) read-only sandbox review on a `work-mac` `claude` PR,
-    #     stamps HMAC signature outside the model subprocess (with PAF_CONSENSUS_KEY_FILE scrubbed from model env!),
-    #     and does NOT re-review the same SHA on the next tick
-    #   - `work-mac` sees the valid HMAC-signed `gemini` approve + green CI and triggers `merge-consensus`
-    # The same key reached through a symlinked directory. The orchestrators get this path so the agy
-    # checks below see whether the as-given path survives to agy's deny rules. On Linux /tmp is not a
-    # symlink, so without it only macOS (/var -> /private/var) would make the two paths differ.
-    # key_file.parent, not key_dir: test 3-0 reuses the name key_dir for a Gemini key dir it deletes.
+    # 4-6: End-to-end `watch-prs --once` with mocked GitHub bus + mocked `claude`/`agy`.
+    # Use a symlinked key path so tests verify both raw and resolved paths in agy deny rules on Linux too.
     key_link_dir = _mkdtemp("paf-key-link-") / "link"
     key_link_dir.symlink_to(key_file.parent, target_is_directory=True)
     key_link = key_link_dir / "consensus.key"

@@ -1,20 +1,5 @@
 #!/usr/bin/env python3
-"""
-Reconcile STM ticket status against Jira ground truth (L3→L4 rule).
-
-STM frontmatter `status:` describes the world at write-time; Jira is the
-world. This script fetches each ticket's live Jira status and:
-  - always records it as `jira_status` in frontmatter (with --apply)
-  - when Jira statusCategory is "Done" but local status is still
-    active/blocked/paused → flips local status to `completed`
-  - never downgrades a local `completed` (report only)
-
-Credentials from .env in agent root (JIRA_SERVER, JIRA_EMAIL, JIRA_API_TOKEN).
-
-Usage:
-  python3 scripts/reconcile-jira.py             # dry-run: report only
-  python3 scripts/reconcile-jira.py --apply     # write reconciled status back
-"""
+"""Reconcile STM ticket frontmatter status against live Jira status (dry-run by default; --apply writes)."""
 from __future__ import annotations
 
 import argparse

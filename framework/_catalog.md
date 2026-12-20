@@ -9,7 +9,7 @@
 |---|---|---|---|---|---|
 | `bootstrap-budget` | `1.1.0` | `reversible` | `framework/checks/bootstrap_budget.py` | paf verify lint and CI gate | paf verify, GitHub Actions CI, fleet-bloat-report |
 | `dream` | `1.0.0` | `semi-reversible` | `tools/dream/dream_engine.py` | nightly or manual instance memory consolidation via paf dream | paf dream CLI, framework/scripts/install-launchd.sh and run-dream.sh |
-| `dune-lint` | `1.0.0` | `reversible` | `framework/checks/dune_lint.py` | paf verify pre-push and CI gate | paf verify, paf lint-code, GitHub Actions CI |
+| `dune-lint` | `1.1.0` | `reversible` | `framework/checks/dune_lint.py` | paf verify pre-push and CI gate | paf verify, paf lint-code, GitHub Actions CI |
 | `factcheck` | `2.0.0` | `reversible` | `framework/scripts/factcheck.py` | paf factcheck --tier low\|standard\|high | paf factcheck, require-factcheck-receipt.sh hook |
 | `fleet-bloat-report` | `1.0.0` | `reversible` | `framework/scripts/fleet-bloat-report.py` | weekly Sunday 12:00 launchd schedule or manual CLI run | weekly fleet health launchd job, Leo maintenance reviews |
 | `harness-router` | `1.0.0` | `reversible` | `framework/harness/session_start_router.py` | SessionStart hook in Claude Code and Antigravity | Claude Code SessionStart, Antigravity SessionStart bridge |
@@ -18,6 +18,7 @@
 | `memory-scoring` | `2.0.0` | `semi-reversible` | `framework/scripts/memory_scoring.py` | paf score and nightly dream Phase 4 | paf score, nightly dream pipelines, all memory-agent and code-agent instances |
 | `model-router` | `1.1.0` | `reversible` | `framework/scripts/model_router.py` | paf select-model and every paf_watcher consensus round | paf select-model, paf_watcher.py, factcheck.py |
 | `propose-lesson` | `1.0.0` | `semi-reversible` | `tools/propose-lesson/propose_lesson.py` | proposing a universal lesson from any agent instance via paf propose-lesson | paf propose-lesson CLI, paf dream consolidation runs |
+| `rule-hygiene` | `1.0.0` | `reversible` | `framework/checks/rule_hygiene.py` | pre-push and CI verification via paf verify | paf verify lint and post_merge_check, GitHub Actions CI |
 | `sync` | `1.0.0` | `reversible` | `tools/sync/sync_machine.py` | syncing a machine after pulling project-agent-factory or auditing host drift via paf sync | paf sync CLI, cross-machine setup and drift checks |
 
 ## Skills (`skills/*/SKILL.md`)

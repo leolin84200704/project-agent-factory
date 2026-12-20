@@ -4,8 +4,7 @@
 
 | 檔案 | 角色 | instance 要改什麼 |
 |---|---|---|
-| `dream.md` | 夜間 consolidation prompt | Agent 名、Phase 0 reconcile 目標、LTM 檔名、never-forget category |
-| `run-dream.sh` | dream 執行器（重試、通知、post-dream eval） | 通常不用改（model 用 `DREAM_MODEL` 覆蓋，預設 opus；auto memory 固定關） |
+| `run-dream.sh` | 薄包裝 shim（直接委派統一引擎 `paf dream`，prompt 正典在 `tools/dream/base_prompt.md`） | 改在 `.agent-factory/instance.json` `dream` 區塊宣告，不複製 prompt 副本 |
 | `memory_scoring.py` | 評分 + auto-link + index 重建 | `CATEGORY_KEYWORDS` |
 | `reconcile-jira.py` | ground-truth reconcile（Jira 版範例） | 其他 ticket 系統照它的模式重寫 |
 | `eval.py` | memory 狀態快照 / diff | 不用改 |

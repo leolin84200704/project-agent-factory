@@ -12,6 +12,7 @@
   },
   "dune_lint": {
     "enabled": true,
+    "comment_bloat_scope": "all",
     "cjk_allow_globs": [
       "framework/hooks/*.sh",
       "framework/githooks/tests/**",
@@ -21,7 +22,7 @@
     ]
   },
   "bootstrap": {
-    "ceiling_bytes": 28000,
+    "ceiling_bytes": 12000,
     "files": [
       "CORE.md",
       "profiles/engineering.md",
@@ -34,16 +35,45 @@
       },
       "profiles/personal.md": {
         "max_bytes": 4000
+      },
+      "profiles/engineering.md": {
+        "max_bytes": 8000
+      }
+    }
+  },
+  "rule_hygiene": {
+    "max_total_md_bytes": 278000,
+    "forbidden_paths": [
+      "framework/scripts/dream.md",
+      "framework/templates/CLAUDE.instance.md",
+      "framework/RULE-ORIGINS.md"
+    ],
+    "file_limits": {
+      "framework/ENGINEERING-LESSONS.md": {
+        "max_bytes": 28000,
+        "max_bullet_chars": 160,
+        "enforced_by_max_chars": 110,
+        "forbid_incident_narratives": true
+      },
+      "profiles/engineering.md": {
+        "enforced_by_max_chars": 160,
+        "forbid_incident_narratives": true
+      },
+      "profiles/personal.md": {
+        "forbid_incident_narratives": true
       }
     }
   },
   "commands": {
     "lint": [
+      "python3 framework/checks/dune_lint.py --repo . --check-syntax",
       "python3 framework/checks/bootstrap_budget.py --repo .",
+      "python3 framework/checks/rule_hygiene.py --repo .",
       "python3 framework/checks/validate_manifests.py --repo . --check-catalog"
     ],
     "unit_test": [
       "python3 framework/checks/tests/test_bootstrap_budget.py",
+      "python3 framework/checks/tests/test_rule_hygiene.py",
       "python3 framework/checks/tests/test_validate_manifests.py",
       "python3 tools/dream/test_dream_engine.py",
       "python3 tools/propose-lesson/test_propose_lesson.py",
@@ -68,9 +98,12 @@
       "bash framework/githooks/tests/githooks.test.sh"
     ],
     "post_merge_check": [
+      "python3 framework/checks/dune_lint.py --repo . --check-syntax",
       "python3 framework/checks/bootstrap_budget.py --repo .",
+      "python3 framework/checks/rule_hygiene.py --repo .",
       "python3 framework/checks/validate_manifests.py --repo . --check-catalog",
       "python3 framework/checks/tests/test_bootstrap_budget.py",
+      "python3 framework/checks/tests/test_rule_hygiene.py",
       "python3 framework/checks/tests/test_validate_manifests.py",
       "python3 tools/dream/test_dream_engine.py",
       "python3 tools/propose-lesson/test_propose_lesson.py",

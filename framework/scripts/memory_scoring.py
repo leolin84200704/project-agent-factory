@@ -1,28 +1,7 @@
 #!/usr/bin/env python3
-"""Unified memory scoring, Zettelkasten linking, and L2 index builder.
+"""Unified memory scoring, Zettelkasten linking, and clamped L2 `_index.md` / `journal/_index.md` builder.
 
-Supports both Engineering/Code Agent instances ('code' mode) and Personal/Life
-Agent instances ('personal' mode) via optional `.agent-factory/instance.json`
-or directory layout auto-detection, eliminating per-instance script forks.
-
-Key guarantees:
-1. L2 `_index.md` summary/one-line cells are clamped to <=160 single-line chars
-   (preferring frontmatter `hook:` if present, stripping historical Dream
-   context tails, newlines, and unescaped pipes) and status cells to <=40 chars
-   so L2 routing tables stay strictly within the 2,000-token startup budget.
-2. L3 `.md` file bodies and full frontmatter `summary:` / multiline block
-   scalars (`note: |`) are NEVER truncated or corrupted by index clamping or
-   surgical `links:` / `score:` updates (even when `PyYAML` is absent).
-3. `journal/_index.md` is deterministically rebuilt newest-first from
-   `journal/*.md` frontmatter (with `# Heading` fallback) and capped to the
-   newest `max_journal_index_entries` rows (default 50) so L2 startup size stays
-   bounded forever.
-4. Backward-compatible exports (`TIER_DIRS`, `list_tier_files`, `score_file`,
-   `read_frontmatter`, `write_frontmatter`, `rescore_and_reindex`) are preserved
-   for `eval.py` and thin instance wrappers (`PAF_AGENT_ROOT`).
-
-Usage:
-  python3 memory_scoring.py [--dir /path/to/agent] [--stats]
+Preserves L3 bodies and `eval.py` backward-compatible exports (`TIER_DIRS`, `score_file`, etc.).
 """
 
 from __future__ import annotations
@@ -507,12 +486,7 @@ def update_frontmatter_fields(
     updates: dict[str, Any],
     list_style: str = "flow",
 ) -> None:
-    """Surgically update specified top-level frontmatter keys without touching others.
-
-    Consumes the full top-level entry (including indented block scalars or `- item`
-    block-list continuations) of any replaced key so neither multiline `note: |`
-    fields nor block-list `links:` items are ever orphaned or corrupted.
-    """
+    """Surgically replace top-level frontmatter keys (including block scalars/lists) without touching other keys."""
     content = path.read_text(encoding="utf-8")
     if not content.startswith("---\n"):
         return
@@ -756,12 +730,7 @@ def score_file(
     tier: str | None = None,
     cfg: dict[str, Any] | None = None,
 ) -> tuple[float, int]:
-    """Compute `(score, days_since_update)` for a single memory file.
-
-    Preserves the exact 4-positional-arg signature `(path, meta, incoming, today)`
-    expected by `eval.py`, while supporting `cfg` overrides when called from
-    `run_for_agent`.
-    """
+    """Compute `(score, days_since_update)`; keeps 4-positional-arg signature expected by `eval.py`."""
     today = today or date.today()
     half_life_map = cfg["half_life"] if cfg else {"stm": 30, "archive": 180}
     default_bw = float(cfg["default_base_weight"]) if cfg else 0.9

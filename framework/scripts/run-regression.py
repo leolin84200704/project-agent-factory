@@ -1,24 +1,5 @@
 #!/usr/bin/env python3
-"""
-Private regression suite runner. Spec: framework/REGRESSION.md.
-
-Runs each task in eval-tasks/ as a headless `claude -p` call with cwd at the
-instance root (memory indexes + CLAUDE.md load normally), grades the final
-output with the task's regexes, and records pass/fail + tokens + turns.
-
---ablation additionally runs every task in a git-worktree copy of the
-instance with all memory tiers emptied (CLAUDE.md kept), so the delta is the
-measured contribution of the memory system itself.
-
-Usage:
-  python3 scripts/run-regression.py                      # all tasks, once
-  python3 scripts/run-regression.py --k 3                # pass^3
-  python3 scripts/run-regression.py --ablation
-  python3 scripts/run-regression.py --tasks id1,id2
-  python3 scripts/run-regression.py --label monthly-2026-09 --diff monthly-2026-08
-Env:
-  REGRESSION_MODEL   model for all runs (default: opus)
-"""
+"""Run private eval-tasks/ regression suite via `claude -p` (supports --k, --ablation, --diff)."""
 from __future__ import annotations
 
 import argparse

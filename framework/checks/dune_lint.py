@@ -1,28 +1,28 @@
 #!/usr/bin/env python3
-"""Dune Architecture deterministic codebase linter (Lauren Tan style).
-
-Enforces high-signal structural invariants across TypeScript, JavaScript, Python,
-SQL, C#, Go, and Shell files (including extensionless shebang scripts) so agents
-catch incident-class bugs locally in <1s with exact remediation instructions
-embedded in every failure output.
+"""Dune Architecture deterministic static linter.
 
 Rules:
   DUNE001  Uncaught floating `void fn()` promise in TypeScript/JavaScript
   DUNE002  Silent hardcoded URL fallback on environment variable outside tests
-  DUNE003  NestJS `@Injectable` optional constructor parameter missing `@Optional()`/`@Inject()`
-  DUNE004  Non-English (CJK) text in source code (configurable allowlist via `.agent-verify.json`)
+  DUNE003  NestJS `@Injectable` optional constructor param missing `@Optional()`/`@Inject()`
+  DUNE004  Non-English (CJK) text in source code (configurable allowlist)
   DUNE005  Hardcoded API credential / secret token literal in tracked source
+  DUNE006  Excessive code comment or docstring bloat (block/docstring lines or ratio)
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
 import fnmatch
+import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -78,6 +78,15 @@ SECRET_RES = [
     re.compile(r"\bsk-(?:proj-)?[0-9A-Za-z_-]{32,}\b"),
     re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{20,}\b"),
 ]
+DEFAULT_COMMENT_LIMITS = {
+    "max_comment_block_lines": 6,
+    "max_module_docstring_lines": 10,
+    "max_func_docstring_lines": 5,
+    "max_comment_ratio": 0.20,
+    "min_lines_for_ratio": 40,
+}
+HASH_COMMENT_EXTS = {".py", ".sh"}
+SLASH_COMMENT_EXTS = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".cs", ".go"}
 
 
 @dataclass(frozen=True)
@@ -286,9 +295,7 @@ def _clean_git_env() -> dict[str, str]:
 
 
 def _iter_repo_files(repo_root: Path, changed_only: bool = False, tracked_only: bool = False) -> list[Path]:
-    """Files to lint. `tracked_only` leaves out untracked files: a push gate judges what is being pushed,
-    and in a checkout shared by several sessions and scheduled jobs someone else's scratch file must not
-    fail everyone's push. Without git there is nothing to tell tracked from untracked, so every file counts."""
+    """Files to lint; `tracked_only` skips untracked scratch files for push gates."""
     git_env = _clean_git_env()
     if changed_only and (repo_root / ".git").exists():
         try:
@@ -345,7 +352,293 @@ def _iter_repo_files(repo_root: Path, changed_only: bool = False, tracked_only: 
     return sorted(results)
 
 
-def lint_file(repo_root: Path, file_path: Path, cfg: dict) -> list[Finding]:
+def _check_comment_bloat(
+    rel_path: str,
+    ext: str,
+    content: str,
+    lines: list[str],
+    cfg: dict,
+) -> list[Finding]:
+    raw_lim = cfg.get("comment_limits") if isinstance(cfg.get("comment_limits"), dict) else {}
+    max_block = int(raw_lim.get("max_comment_block_lines", DEFAULT_COMMENT_LIMITS["max_comment_block_lines"]))
+    max_mod_doc = int(raw_lim.get("max_module_docstring_lines", DEFAULT_COMMENT_LIMITS["max_module_docstring_lines"]))
+    max_fn_doc = int(raw_lim.get("max_func_docstring_lines", DEFAULT_COMMENT_LIMITS["max_func_docstring_lines"]))
+    max_ratio = float(raw_lim.get("max_comment_ratio", DEFAULT_COMMENT_LIMITS["max_comment_ratio"]))
+    min_lines_ratio = int(raw_lim.get("min_lines_for_ratio", DEFAULT_COMMENT_LIMITS["min_lines_for_ratio"]))
+    remediation = (
+        "Delete narrative/history comments and verbose docstrings; keep only short "
+        "invariants an LLM cannot infer from code."
+    )
+    out: list[Finding] = []
+    comment_line_count = 0
+
+    if ext == ".py":
+        comment_lines: set[int] = set()
+        try:
+            for tok in tokenize.generate_tokens(io.StringIO(content).readline):
+                if tok.type == tokenize.COMMENT:
+                    ln_no = tok.start[0]
+                    s = lines[ln_no - 1].lstrip() if 0 < ln_no <= len(lines) else ""
+                    if s.startswith("#") and not (ln_no == 1 and s.startswith("#!")):
+                        comment_lines.add(ln_no)
+        except (tokenize.TokenError, IndentationError, SyntaxError):
+            for idx, ln in enumerate(lines, start=1):
+                s = ln.lstrip()
+                if s.startswith("#") and not (idx == 1 and s.startswith("#!")):
+                    comment_lines.add(idx)
+        comment_line_count = len(comment_lines)
+        run_len = 0
+        run_start = 1
+        for idx in range(1, len(lines) + 1):
+            if idx in comment_lines:
+                if run_len == 0:
+                    run_start = idx
+                run_len += 1
+            else:
+                if run_len > max_block:
+                    out.append(
+                        Finding(
+                            code="DUNE006",
+                            rel_path=rel_path,
+                            line=run_start,
+                            message=f"Contiguous comment block has {run_len} lines (limit {max_block}).",
+                            remediation=remediation,
+                        )
+                    )
+                run_len = 0
+        if run_len > max_block:
+            out.append(
+                Finding(
+                    code="DUNE006",
+                    rel_path=rel_path,
+                    line=run_start,
+                    message=f"Contiguous comment block has {run_len} lines (limit {max_block}).",
+                    remediation=remediation,
+                )
+            )
+    elif ext in HASH_COMMENT_EXTS:
+        run_len = 0
+        run_start = 1
+        for idx, ln in enumerate(lines, start=1):
+            s = ln.lstrip()
+            if s.startswith("#") and not (idx == 1 and s.startswith("#!")):
+                if run_len == 0:
+                    run_start = idx
+                run_len += 1
+                comment_line_count += 1
+            else:
+                if run_len > max_block:
+                    out.append(
+                        Finding(
+                            code="DUNE006",
+                            rel_path=rel_path,
+                            line=run_start,
+                            message=f"Contiguous comment block has {run_len} lines (limit {max_block}).",
+                            remediation=remediation,
+                        )
+                    )
+                run_len = 0
+        if run_len > max_block:
+            out.append(
+                Finding(
+                    code="DUNE006",
+                    rel_path=rel_path,
+                    line=run_start,
+                    message=f"Contiguous comment block has {run_len} lines (limit {max_block}).",
+                    remediation=remediation,
+                )
+            )
+    elif ext in SLASH_COMMENT_EXTS:
+        run_len = 0
+        run_start = 1
+        in_block = False
+        block_len = 0
+        block_start = 1
+        for idx, ln in enumerate(lines, start=1):
+            s = ln.lstrip()
+            if in_block:
+                comment_line_count += 1
+                block_len += 1
+                if "*/" in s:
+                    if block_len > max_block:
+                        out.append(
+                            Finding(
+                                code="DUNE006",
+                                rel_path=rel_path,
+                                line=block_start,
+                                message=f"Block comment has {block_len} lines (limit {max_block}).",
+                                remediation=remediation,
+                            )
+                        )
+                    in_block = False
+                    block_len = 0
+                continue
+            if s.startswith("/*"):
+                if run_len > max_block:
+                    out.append(
+                        Finding(
+                            code="DUNE006",
+                            rel_path=rel_path,
+                            line=run_start,
+                            message=f"Contiguous comment block has {run_len} lines (limit {max_block}).",
+                            remediation=remediation,
+                        )
+                    )
+                run_len = 0
+                comment_line_count += 1
+                if "*/" not in s[2:]:
+                    in_block = True
+                    block_start = idx
+                    block_len = 1
+                continue
+            if s.startswith("//"):
+                if run_len == 0:
+                    run_start = idx
+                run_len += 1
+                comment_line_count += 1
+            else:
+                if run_len > max_block:
+                    out.append(
+                        Finding(
+                            code="DUNE006",
+                            rel_path=rel_path,
+                            line=run_start,
+                            message=f"Contiguous comment block has {run_len} lines (limit {max_block}).",
+                            remediation=remediation,
+                        )
+                    )
+                run_len = 0
+        if run_len > max_block:
+            out.append(
+                Finding(
+                    code="DUNE006",
+                    rel_path=rel_path,
+                    line=run_start,
+                    message=f"Contiguous comment block has {run_len} lines (limit {max_block}).",
+                    remediation=remediation,
+                )
+            )
+
+    doc_line_count = 0
+    if ext == ".py":
+        try:
+            tree = ast.parse(content)
+        except SyntaxError as exc:
+            out.append(
+                Finding(
+                    code="DUNE006",
+                    rel_path=rel_path,
+                    line=exc.lineno or 1,
+                    message=f"Python syntax error prevents AST inspection: {exc.msg}.",
+                    remediation="Fix the syntax error before committing.",
+                )
+            )
+            tree = None
+        if tree is not None:
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                if not node.body:
+                    continue
+                first = node.body[0]
+                if not (
+                    isinstance(first, ast.Expr)
+                    and isinstance(first.value, ast.Constant)
+                    and isinstance(first.value.value, str)
+                ):
+                    continue
+                end_ln = getattr(first, "end_lineno", None) or first.lineno
+                ds_lines = max(1, end_ln - first.lineno + 1)
+                doc_line_count += ds_lines
+                limit = max_mod_doc if isinstance(node, ast.Module) else max_fn_doc
+                if ds_lines > limit:
+                    kind = "Module" if isinstance(node, ast.Module) else "Function/class"
+                    out.append(
+                        Finding(
+                            code="DUNE006",
+                            rel_path=rel_path,
+                            line=getattr(first, "lineno", 1),
+                            message=f"{kind} docstring has {ds_lines} lines (limit {limit}).",
+                            remediation=remediation,
+                        )
+                    )
+
+    total_lines = len(lines)
+    if total_lines >= min_lines_ratio and (ext in HASH_COMMENT_EXTS or ext in SLASH_COMMENT_EXTS):
+        ratio = (comment_line_count + doc_line_count) / total_lines
+        if ratio > max_ratio:
+            out.append(
+                Finding(
+                    code="DUNE006",
+                    rel_path=rel_path,
+                    line=1,
+                    message=(
+                        f"Comment/docstring ratio is {ratio * 100:.1f}% "
+                        f"({comment_line_count + doc_line_count}/{total_lines} lines, limit {max_ratio * 100:.0f}%)."
+                    ),
+                    remediation=remediation,
+                )
+            )
+    return out
+
+
+def _changed_rel_paths_for_d6(repo_root: Path, cfg: dict, tracked_only: bool) -> set[str] | None:
+    """Return relative paths subject to DUNE006 under `changed` scope, or None to check all files."""
+    scope = str(cfg.get("comment_bloat_scope") or "changed").strip().lower()
+    if scope != "changed" or not (repo_root / ".git").exists():
+        return None
+    git_env = _clean_git_env()
+    base_ref = None
+    candidates: list[str] = []
+    gh_base = (os.environ.get("GITHUB_BASE_REF") or "").strip()
+    if gh_base:
+        candidates.append(f"origin/{gh_base}")
+    candidates.extend(("origin/main", "origin/master"))
+    for cand in candidates:
+        res = subprocess.run(
+            ["git", "rev-parse", "-q", "--verify", f"{cand}^{{commit}}"],
+            cwd=repo_root,
+            env=git_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0:
+            base_ref = cand
+            break
+    if base_ref is None:
+        return None
+    rels: set[str] = set()
+    cmds = [
+        ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{base_ref}...HEAD"],
+        ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+    ]
+    if not tracked_only:
+        cmds.append(["git", "diff", "--name-only", "--diff-filter=ACMR", "HEAD"])
+        cmds.append(["git", "ls-files", "--others", "--exclude-standard"])
+    for cmd in cmds:
+        proc = subprocess.run(
+            cmd,
+            cwd=repo_root,
+            env=git_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            for ln in proc.stdout.splitlines():
+                if ln.strip():
+                    rels.add(ln.strip())
+    return rels
+
+
+def lint_file(
+    repo_root: Path,
+    file_path: Path,
+    cfg: dict,
+    *,
+    d6_allowed_rels: set[str] | None = None,
+) -> list[Finding]:
     rel_path = file_path.relative_to(repo_root).as_posix()
     ignore_globs = cfg.get("ignore_globs") or []
     disabled_rules = set(cfg.get("disable_rules") or [])
@@ -471,16 +764,90 @@ def lint_file(repo_root: Path, file_path: Path, cfg: dict) -> list[Finding]:
                 )
                 break  # One finding per file keeps output concise
 
+    # DUNE006: excessive comment or docstring bloat
+    if "DUNE006" not in disabled_rules and (d6_allowed_rels is None or rel_path in d6_allowed_rels):
+        findings.extend(_check_comment_bloat(rel_path, ext, content, lines, cfg))
+
     return findings
 
 
 def lint_repo(repo_root: Path, changed_only: bool = False, tracked_only: bool = False) -> list[Finding]:
     repo_root = repo_root.expanduser().resolve()
     cfg = _load_lint_config(repo_root)
+    d6_allowed_rels = _changed_rel_paths_for_d6(repo_root, cfg, tracked_only=tracked_only)
     findings: list[Finding] = []
     for fpath in _iter_repo_files(repo_root, changed_only=changed_only, tracked_only=tracked_only):
-        findings.extend(lint_file(repo_root, fpath, cfg))
+        findings.extend(lint_file(repo_root, fpath, cfg, d6_allowed_rels=d6_allowed_rels))
     return findings
+
+
+def check_syntax_repo(
+    repo_root: Path,
+    *,
+    tracked_only: bool = True,
+    env: dict[str, str] | None = None,
+) -> tuple[bool, dict[str, int], list[str]]:
+    """Verify syntax of every tracked Python, shell, JS, and extensionless shebang script."""
+    repo_root = repo_root.expanduser().resolve()
+    cfg = _load_lint_config(repo_root)
+    ignore_globs = cfg.get("ignore_globs") or []
+    run_env = _clean_git_env() if env is None else dict(env)
+    path_val = run_env.get("PATH", "")
+    counts = {"py": 0, "sh": 0, "js": 0}
+    errors: list[str] = []
+
+    for fpath in _iter_repo_files(repo_root, tracked_only=tracked_only):
+        rel_path = fpath.relative_to(repo_root).as_posix()
+        if _matches_any(rel_path, ignore_globs):
+            continue
+        try:
+            content = fpath.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            if fpath.suffix.lower() in {".py", ".sh", ".js"} or (fpath.suffix == "" and os.access(fpath, os.X_OK)):
+                errors.append(f"{rel_path}: unreadable UTF-8 code file ({exc})")
+            continue
+        first_line = content.splitlines()[0] if content else ""
+        ext = _detect_effective_ext(fpath, first_line)
+        if ext == ".py":
+            counts["py"] += 1
+            try:
+                compile(content, rel_path, "exec")
+            except SyntaxError as exc:
+                errors.append(f"{rel_path}:{exc.lineno or 1}: python syntax error: {exc.msg}")
+        elif ext == ".sh":
+            counts["sh"] += 1
+            bash_bin = shutil.which("bash", path=path_val)
+            if not bash_bin:
+                errors.append(f"{rel_path}: bash not found on PATH for shell syntax check")
+                continue
+            proc = subprocess.run(
+                [bash_bin, "-n", str(fpath)],
+                capture_output=True,
+                text=True,
+                env=run_env,
+                check=False,
+            )
+            if proc.returncode != 0:
+                errors.append(f"{rel_path}: shell syntax error: {(proc.stderr or proc.stdout).strip()[:240]}")
+        elif ext == ".js":
+            node_bin = shutil.which("node", path=path_val)
+            if not node_bin:
+                errors.append(f"{rel_path}: node not found on PATH for JS syntax check")
+                continue
+            counts["js"] += 1
+            proc = subprocess.run(
+                [node_bin, "--check", str(fpath)],
+                capture_output=True,
+                text=True,
+                env=run_env,
+                check=False,
+            )
+            if proc.returncode != 0:
+                errors.append(f"{rel_path}: js syntax error: {(proc.stderr or proc.stdout).strip()[:240]}")
+
+    if sum(counts.values()) == 0 and not errors:
+        errors.append("syntax check matched 0 code files (misconfigured repo or glob)")
+    return len(errors) == 0, counts, errors
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -496,8 +863,23 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="only lint files modified or untracked relative to HEAD",
     )
+    parser.add_argument(
+        "--check-syntax",
+        action="store_true",
+        help="verify Python/shell/JS syntax across all tracked code and shebang scripts",
+    )
     parser.add_argument("--json", action="store_true", help="emit JSON output")
     args = parser.parse_args(argv)
+
+    if args.check_syntax:
+        ok, counts, errors = check_syntax_repo(args.repo, tracked_only=True)
+        if not ok:
+            for err in errors:
+                print(f"  [syntax] {err}")
+            print(f"\ndune_lint --check-syntax: {len(errors)} error(s) found.")
+            return 1
+        print(f"syntax OK: {counts['py']} py, {counts['sh']} sh, {counts['js']} js")
+        return 0
 
     findings = lint_repo(args.repo, changed_only=args.changed_only)
     if args.json:

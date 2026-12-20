@@ -1,19 +1,5 @@
 #!/usr/bin/env python3
-"""
-Extract the `## Failures` section from every STM file and consolidate them
-into `long-term-memory/failures.md` — a single index keyed by root-cause theme.
-
-Designed to run as part of the dream/weekly pipeline (idempotent) and
-on-demand. Output file is regenerated each run; do not edit by hand.
-
-ADAPT PER INSTANCE: the THEMES table below ships with generic engineering
-themes. Add instance-specific themes (your stack's failure modes) ABOVE the
-generic ones — first match wins.
-
-Usage:
-  python3 scripts/extract-failures.py          # write LTM file
-  python3 scripts/extract-failures.py --print  # print to stdout only
-"""
+"""Extract `## Failures` sections from STM files into `long-term-memory/failures.md` (idempotent)."""
 from __future__ import annotations
 
 import argparse

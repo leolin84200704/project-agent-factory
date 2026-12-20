@@ -1,14 +1,5 @@
 #!/bin/bash
-# PreToolUse guard for human-only files and verification assets (eval tasks, hooks, githooks, graders).
-#
-# Policy:
-# 1. HUMAN-ONLY FILES (`human_only_files` in `.agent-verify.json`, such as L0 `CORE.md`):
-#    Unconditionally hard-blocked (exit 2, no retry marker) in both interactive and autonomous
-#    sessions. Only the repository owner may edit these files directly outside agent tools.
-# 2. VERIFICATION ASSETS:
-#    Adding a new asset is free. Modifying an existing asset pauses once per session+file (exit 2)
-#    and requires explicit human approval before retrying. Under PAF_AUTONOMOUS=1, modifying
-#    existing verification assets is hard-blocked.
+# PreToolUse guard: hard-block `human_only_files`; pause once per session+file on existing verification assets (hard-blocked under PAF_AUTONOMOUS=1).
 
 INPUT=$(cat)
 FILE=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // .tool_input.notebook_path // empty')
@@ -126,7 +117,7 @@ then
   exit 2
 fi
 
-PROTECTED_RE='(/eval-tasks/[^/]+\.md$|/hooks/[^/]+\.sh$|/githooks/(pre-commit|pre-push|install\.sh|lib/[^/]+\.sh)$|/run-regression\.py$|/\.agent-verify\.json$|/\.github/workflows/[^/]+\.ya?ml$|/bin/paf$|/dune_lint\.py$|/paf_watcher\.py$|/\.config/paf/consensus\.key$)'
+PROTECTED_RE='(/eval-tasks/[^/]+\.md$|/hooks/[^/]+\.sh$|/githooks/(pre-commit|pre-push|install\.sh|lib/[^/]+\.sh)$|/run-regression\.py$|/\.agent-verify\.json$|/\.github/workflows/[^/]+\.ya?ml$|/bin/paf$|/framework/checks/.*\.py$|/dune_lint\.py$|/paf_watcher\.py$|/\.config/paf/consensus\.key$)'
 echo "$ABS_FILE" | grep -qE "$PROTECTED_RE" || exit 0
 
 # New file -> allowed. What needs protection is mutation of existing assertions.

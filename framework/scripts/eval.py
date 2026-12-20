@@ -1,24 +1,5 @@
 #!/usr/bin/env python3
-"""
-Eval baseline script — quantifies dream / scoring state at a point in time.
-
-Used to compare before/after when tuning the scoring engine or dream pipeline.
-Standalone: imports only from memory_scoring.py in this directory (never from
-any legacy src/ service).
-
-Outputs (stdout, also writes JSON to eval-output/<date>-<label>.json):
-  - Score statistics per tier (count, highest, lowest, median, mean, stdev)
-  - Per-category counts
-  - Memory totals (STM/LTM/Archive file counts, total cross-links)
-  - LTM file sizes (lines)
-  - Operation counts (last dream log: Extracted / Merged / Updated / ...)
-  - Coverage signals (% STM with Retrospective filled, % with Failures filled)
-
-Usage:
-  python3 scripts/eval.py                       # print to stdout
-  python3 scripts/eval.py --label baseline      # also write eval-output/<date>-baseline.json
-  python3 scripts/eval.py --diff baseline       # diff current vs baseline
-"""
+"""Quantify memory scoring / dream baseline metrics and diff saved JSON snapshots."""
 from __future__ import annotations
 
 import argparse
@@ -42,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 EVAL_OUT = ROOT / "eval-output"
 EVAL_OUT.mkdir(exist_ok=True)
 
-# Dream archive rule (see dream.md Phase 3): completed + stale + low score.
+# Dream archive rule (see tools/dream/base_prompt.md Phase 3): completed + stale + low score.
 ARCHIVE_STALE_DAYS = 30
 ARCHIVE_SCORE_CEILING = 0.1
 

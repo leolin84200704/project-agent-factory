@@ -1,10 +1,4 @@
-// Preloaded into the smoked app with `node -r`. Wraps NestFactory.create (and
-// siblings) from the APP's own @nestjs/core so the smoke gets a logger-
-// independent signal: the returned promise resolving means Nest finished
-// scanning modules and instantiating every provider — the whole dependency
-// graph is built. Rejecting surfaces the error even when bootstrap() swallows
-// it. Nothing else is touched. Apps that bundle (webpack) or use ESM will not
-// pick this up; the smoke then falls back to its output/socket evidence.
+// Preloaded via `node -r`: logs NestFactory DI graph resolution and optionally blocks checkout `.env*` reads.
 'use strict';
 const out = (line) => { try { process.stderr.write(`[di-smoke] ${line}\n`); } catch (_) { /* ignore */ } };
 let core;
@@ -28,31 +22,7 @@ if (core && core.NestFactory) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Checkout environment containment.
-//
-// The smoke starts the child with `env -i` plus a handful of gate-owned keys
-// and documents that as "behaves like a clean CI box". Measured 2026-09-24 on
-// a reference NestJS service, that promise was false by two independent
-// routes, and the child ended up with 126 variables instead of 3:
-//
-//   1. the app's own `dotenv.config()` reads <cwd>/.env;
-//   2. a generated Prisma client loads the .env recorded next to its schema —
-//      an ABSOLUTE path baked at generate time, so it fires even from a
-//      checkout that has no .env of its own.
-//
-// Two consequences, both worse than the missing keys they hide:
-//   - Non-determinism. The same commit passes in a checkout that happens to
-//     have a .env and fails in one that does not, and the standing workaround
-//     has been to copy the real .env into every worktree.
-//   - Inverted safety. In the passing case the gate boots the service with
-//     live database/broker/RPC targets and a real signing key, on every push.
-//
-// So when DI_SMOKE_CONTAIN=1, reads of any `.env*` file are refused (ENOENT,
-// which every loader treats as "no env file") unless the path is listed in
-// DI_SMOKE_ENV_ALLOW. The gate's own env files stay readable; the checkout's
-// do not. Each distinct refusal is announced once so the report can show what
-// the boot would otherwise have picked up.
+// When DI_SMOKE_CONTAIN=1, refuse `.env*` reads outside DI_SMOKE_ENV_ALLOW with ENOENT.
 if (process.env.DI_SMOKE_CONTAIN === '1') {
   const fs = require('fs');
   const path = require('path');
@@ -83,7 +53,5 @@ if (process.env.DI_SMOKE_CONTAIN === '1') {
     const prf = fs.promises.readFile;
     fs.promises.readFile = function (p, ...rest) { if (blocked(p)) return Promise.reject(enoent(p)); return prf.call(this, p, ...rest); };
   }
-  // Whatever the gate did hand over, stated once, so "N vars" in the report is
-  // a number someone can check rather than a claim.
   out(`contained: ON — ${Object.keys(process.env).length} variables provided by the gate`);
 }

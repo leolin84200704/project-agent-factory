@@ -1,14 +1,5 @@
 #!/usr/bin/env bash
-# Wire the shared git hooks. Idempotent.
-#
-#   bash framework/githooks/install.sh            # global (recommended)
-#   bash framework/githooks/install.sh <repo-dir> # this repo only
-#
-# Global is the point: the reason these hooks moved out of `.git/hooks/` is that
-# `.git/hooks/` does not survive a fresh clone. A per-repo `core.hooksPath` has
-# exactly the same problem — it lives in `.git/config`. Only the global setting
-# is clone-proof, which is why the hooks are written to be repo-aware and to
-# chain to whatever the repo installs for itself.
+# Wire shared git hooks via global or per-repo core.hooksPath (idempotent).
 set -euo pipefail
 
 HOOKS_DIR="$(cd "$(dirname "$0")" && pwd)"

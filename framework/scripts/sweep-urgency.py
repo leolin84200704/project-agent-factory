@@ -1,20 +1,5 @@
 #!/usr/bin/env python3
-"""
-Sweep STM frontmatter and add `urgency:` field based on simple rules
-(consumed by memory_scoring.py's urgency boost):
-  - id starts with an INCIDENT_PREFIXES entry            → 5
-  - tags include an INCIDENT_TAGS entry                  → 4
-  - id starts with a HIGH_PRIORITY_PREFIXES entry        → 3
-  - status == 'resolved' and category == 'technical'     → 2
-
-Default urgency is 1 (no boost). Files already specifying `urgency:`
-are left unchanged so manual overrides win.
-
-Idempotent — re-running produces no changes if rules already applied.
-
-ADAPT PER INSTANCE: fill the prefix/tag tuples below with your ticket
-system's id shapes (e.g. service-desk prefixes that imply prod impact).
-"""
+"""Populate missing `urgency:` frontmatter fields on STM files (idempotent; manual values preserved)."""
 from __future__ import annotations
 
 import re

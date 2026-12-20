@@ -1,32 +1,11 @@
 #!/usr/bin/env bash
-# Shared git pre-commit guards, version-controlled in the factory and wired via
-# `core.hooksPath` so they survive a fresh clone.
-#
-# Why this file exists: these guards used to live in one repo's `.git/hooks/`.
-# That directory cannot be committed, is invisible when browsing the repo, and
-# disappears on every fresh clone — so a rule that had already been broken three
-# times was protected by a file nobody could see and nobody would get.
-#
-# Two constraints shape the design:
-#
-# 1. It must CHAIN to the repo's own hook. Setting `core.hooksPath` makes git
-#    ignore `.git/hooks/` entirely, which would silently disable third-party
-#    hooks — git-lfs installs pre-push/post-commit/post-merge/post-checkout that
-#    way, and killing them corrupts LFS pointers. The repo's own hook runs first
-#    and its failure is honoured.
-# 2. It must be REPO-AWARE. One file is wired from many repos, so every guard
-#    decides for itself whether this repo is in scope, and does nothing when it
-#    is not. A guard that fires where it was never agreed is a guard that gets
-#    disabled.
-#
-# Override, only when intentional: git commit --no-verify
+# Shared git pre-commit guards (chains to repo-local .git/hooks/pre-commit first).
+# Override only when intentional: git commit --no-verify
 
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 [ -n "$repo_root" ] || exit 0
 
-# ---------- chain to the repo's own hook ----------
-# `git rev-parse --git-path hooks` resolves to core.hooksPath once it is set —
-# i.e. to THIS directory — so the real hooks dir must be built from --git-dir.
+# Must build path from --git-dir because --git-path hooks resolves to core.hooksPath.
 git_dir="$(git rev-parse --git-dir)"
 local_hook="$git_dir/hooks/pre-commit"
 if [ -x "$local_hook" ] && [ "$(cd "$(dirname "$local_hook")" && pwd)" != "$(cd "$(dirname "$0")" && pwd)" ]; then
@@ -35,23 +14,7 @@ fi
 
 fail=0
 
-# ---------- instance-owned guards ----------
-# Not every guard is universal. A rule that encodes one workplace's deployment
-# convention has no business firing in the other 47 repos this hook is wired
-# into — and per the header, a guard that fires where it was never agreed is a
-# guard that gets the whole hook disabled.
-#
-# But an instance cannot simply keep its guards in `.git/hooks/`: that directory
-# cannot be committed and vanishes on a fresh clone, which is the entire reason
-# this file exists. So instances ship their guards inside their own repo, and
-# register the directory in `guard-paths` next to this file.
-#
-# Contract for an instance guard:
-#   * it receives `repo_root` in the environment and decides its own scope
-#   * it exits 0 to pass, non-zero to block the commit
-#   * it prints nothing when the repo is out of scope
-# A missing directory is skipped silently: the registry is shared across
-# machines and not every path exists on every one.
+# Instance-owned guards registered in guard-paths (each receives repo_root and decides its own scope).
 guard_paths_file="$(dirname "$0")/guard-paths"
 if [ -f "$guard_paths_file" ]; then
   while IFS= read -r guard_dir || [ -n "$guard_dir" ]; do
@@ -65,22 +28,7 @@ if [ -f "$guard_paths_file" ]; then
   done < "$guard_paths_file"
 fi
 
-# ---------- guard 1: MOVED OUT ----------
-# The "declare every new process.env in the deployment ConfigMap" guard used to
-# live here. It encoded one workplace's deployment convention: of the repos this
-# hook is wired into, exactly one matched it, and it keyed its scope on the
-# presence of `*-config.yaml` at the repo root — files that are gitignored in
-# that repo, so they exist only in whichever working copy created them. The guard
-# was consequently active or silent depending on which working copy you committed
-# from, and it compared against a stale local snapshot no deploy step reads.
-#
-# It now ships inside that instance's own repo, registered via `guard-paths`
-# above, where it can key on repo identity and check the live source of truth.
-
-# ---------- guard 2: no CJK in code ----------
-# Applies everywhere: source, comments and migrations stay English. Markdown and
-# docs are exempt — a doc's language follows the repo owner's convention, which
-# is a human judgment; code files carry no such discretion.
+# Guard 2: no CJK in staged code additions.
 cjk_hits="$(git diff --cached --unified=0 -- '*.ts' '*.js' '*.sql' 2>/dev/null \
   | grep '^+' | grep -v '^+++' \
   | perl -CSD -ne 'print if /[\x{2e80}-\x{9fff}\x{f900}-\x{faff}\x{ff00}-\x{ffef}]/' || true)"
@@ -93,21 +41,7 @@ if [ -n "$cjk_hits" ]; then
   fail=1
 fi
 
-# ---------- guard 3: a memory file must not lose entries or links ----------
-# Scope: agent instance repos, discovered by shape (an LTM directory plus an STM
-# store), never by name.
-#
-# Why: on 2026-08-18 an LTM file was regenerated from a partial base. It stayed
-# well-formed — same 14 sections, same frontmatter keys — while dropping 49 of
-# its 90 `links:` and two entries whose only copy was that file. Nothing in the
-# pipeline noticed: `memory_scoring.py` only ever ADDS links and recomputes
-# `score`, so a narrowed list stays narrow and looks freshly maintained. The
-# regeneration sat uncommitted for a day and would have landed on the next
-# `git add -A`.
-#
-# Distillation legitimately rewrites prose, merges entries and deletes noise, so
-# this does not diff content. It counts the two things that only ever grow in
-# normal operation, and asks for an explicit override when they shrink.
+# Guard 3: prevent LTM files in agent repos from silently dropping entries, links, or entry IDs.
 if [ -d "$repo_root/long-term-memory" ] && [ -d "$repo_root/storage/short_term_memory" ]; then
   count_entries() { grep -cE '^### \*\*\[\[' 2>/dev/null || true; }
   count_links() {
@@ -121,9 +55,6 @@ if [ -d "$repo_root/long-term-memory" ] && [ -d "$repo_root/storage/short_term_m
     was_e="$(git show "HEAD:$f" | count_entries)"; now_e="$(git show ":$f" | count_entries)"
     was_l="$(git show "HEAD:$f" | count_links)";   now_l="$(git show ":$f" | count_links)"
     lost="$(comm -23 <(git show "HEAD:$f" | entry_ids) <(git show ":$f" | entry_ids) | tr '\n' ' ')"
-    # Counts alone are not enough: the 2026-08-18 file had MORE entries than the
-    # committed one and still dropped VP-16720. An id that disappears is the
-    # signal; the counts catch the rest.
     [ "$now_e" -ge "$was_e" ] && [ "$now_l" -ge "$was_l" ] && [ -z "$lost" ] && continue
 
     echo ""
@@ -138,9 +69,7 @@ if [ -d "$repo_root/long-term-memory" ] && [ -d "$repo_root/storage/short_term_m
   done
 fi
 
-# ---------- guard 4: human_only_files cannot be committed from an agent session ----------
-# Scope: repositories declaring `human_only_files` in `.agent-verify.json` (working tree or HEAD).
-# Files such as L0 `CORE.md` are reserved for direct edits by the human owner outside agent runtimes.
+# Guard 4: block commits touching human_only_files from agent sessions.
 human_only_fail=0
 if [ -n "${CLAUDECODE:-}${CLAUDE_SESSION_ID:-}${ANTIGRAVITY_AGENT:-}${ANTIGRAVITY_CONVERSATION_ID:-}${AGY_CONVERSATION_ID:-}${PAF_AUTONOMOUS:-}${PAF_SESSION_ID:-}" ]; then
   if [ -f "$repo_root/.agent-verify.json" ] || git cat-file -e "HEAD:.agent-verify.json" 2>/dev/null; then

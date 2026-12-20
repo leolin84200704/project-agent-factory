@@ -21,7 +21,7 @@
 | 來源 | 流程 | Commit prefix |
 |---|---|---|
 | 框架／CLI／hooks／文件改動 | 切 feature branch → `paf verify` → Blind Adversarial Review（`paf record-review`）→ `paf ship`（CI 全綠後鎖 SHA 自動 squash-merge 進 `main` 並跑 post-merge 驗證） | `[core]` / `[framework]` / `[skill]` / `[docs]` |
-| Instance 提案的 global lesson | 切 `lesson/{instance}/{slug}` → 去識別化 + ≤50 字檢查 + `paf verify` + Blind Adversarial Review → `paf ship` 自動合併 | `[lesson:{instance}]` / `[lesson-modify:{instance}]` / `[lesson-deprecate:{instance}]` |
+| Instance 提案的 global lesson | 切 `lesson/{instance}/{slug}` → 去識別化 + `rule_hygiene.py` 上限檢查 + `paf verify` + Blind Adversarial Review → `paf ship` 自動合併 | `[lesson:{instance}]` / `[lesson-modify:{instance}]` / `[lesson-deprecate:{instance}]` |
 
 ## Lesson PR 規格
 
@@ -31,28 +31,23 @@
 - Repo 檔案（`framework/ENGINEERING-LESSONS.md`）內容：去識別化 — 不寫公司名、客戶名、內部 hostname、ticket id，只寫通用化的規則與 why
 - Commit message / PR body：具名寫 — ticket id、客戶、incident、日期都放這裡
 
-### 條目格式（2026-08-15 起的新 lesson 一律遵守）
+### 條目格式（由 `framework/checks/rule_hygiene.py` 在 CI 強制檢查）
 
 ```
-- **{標題}** — {actionable principle，≤50 字，一句話說「做什麼」}。適用: {什麼情境該想起這條}。
+- **{標題}** — {行動判準與觸發條件，整行 ≤ 160 字元，禁附事故經過、日期與票號}。
 ```
 
-若這條教訓已有確定性機制強制（hook / grader / `--check` / CI gate），條目尾端加
-`enforced-by: {機制路徑}`——prose 是第 7 階（唯一可被忽略的一階，見
-`framework/ENFORCEMENT-LADDER.md`），有機制的教訓才算真正落地，且成為
-hot-lessons 常駐區塊的降級候選（常駐預算留給還沒有機制能接住的規則）。
+若這條教訓已有確定性機制強制（hook / grader / `--check` / CI gate），條目濃縮為單行指標（整行 ≤ 110 字元）：
+`- **{標題}** — enforced-by: \`{機制路徑}\`。`
 
-一條 lesson = 一個可執行的判斷，不是一段事故敘事（敘事放 PR body 的 Example）。
-研究依據：ReasoningBank（title + 一行 principle 的格式效果最好）、Training-Free GRPO
-（每條 ~32 字上限）、IFScale（~100–150 條後每加一條都拖累全部 — 字數紀律延後天花板）。
-既有的長條目不強制回改，但 dream 可提 Modify PR 濃縮。
+一條 lesson = 一個可執行的判斷，不是一段事故敘事（敘事、日期與票號只放 commit message 與 PR body）。
 
 ### 操作類型（Delete/Modify 與 Add 同等常規 — ExpeL/Mem0 的 lifecycle 原則）
 
 一個 lesson PR 是以下之一，commit prefix 標明：
 - `[lesson:{instance}]` — **Add** 新條目
 - `[lesson-modify:{instance}]` — **Modify** 濃縮、修正或補充適用條件（矛盾時信新案例，PR 說明取捨）
-- `[lesson-deprecate:{instance}]` — **Deprecate** 移到檔尾 `## Deprecated` 節，附日期 + 原因 + superseded-by（不直接刪 — Zep 原則：作廢留痕，不消滅歷史）
+- `[lesson-deprecate:{instance}]` — **Deprecate** 直接從正典移除過時條目，在 commit message 與 PR body 留下作廢原因與替代路徑（歷史留在 git，不在 active 規則檔裡囤積已作廢日期段落）
 
 Commit message / PR body 格式（強制欄位）：
 

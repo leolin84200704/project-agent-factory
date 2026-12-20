@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""Synchronize and verify machine-level agent factory infrastructure (`paf sync`).
-
-Aligns dual-harness bootstrap files (`framework/harness/sync_harnesses.py`), verifies or
-sets global `git config core.hooksPath` to `project-agent-factory/framework/githooks`,
-reports pending/quarantined offline lesson outbox entries (`~/.local/state/paf/outbox`),
-and inspects loaded macOS `launchd` scheduler jobs.
-
-Usage:
-  paf sync                     # apply harness + git hooksPath sync and report status
-  paf sync --force-hooks-path  # overwrite a pre-existing unrelated global core.hooksPath
-  paf sync --check             # read-only drift & outbox check (exit 1 if drifted/pending)
-  paf sync --check --json      # structured JSON report
-"""
+"""Synchronize and verify machine-level harnesses, global git hooksPath, outbox, and launchd (`paf sync`)."""
 
 from __future__ import annotations
 

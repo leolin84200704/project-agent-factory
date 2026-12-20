@@ -1,25 +1,17 @@
 #!/usr/bin/env bash
-# Shared git pre-push guard — see pre-commit in this directory for why these
-# live in the factory and are wired via core.hooksPath.
-#
-# Override, only when intentional: git push --no-verify
+# Shared git pre-push guard (chains to repo-local hook; override: git push --no-verify).
 
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 [ -n "$repo_root" ] || exit 0
 
-# ---------- chain to the repo's own hook ----------
-# git-lfs installs its own pre-push here; skipping it corrupts LFS pointers.
+# Chain to repo-local pre-push (required for git-lfs).
 git_dir="$(git rev-parse --git-dir)"
 local_hook="$git_dir/hooks/pre-push"
 if [ -x "$local_hook" ] && [ "$(cd "$(dirname "$local_hook")" && pwd)" != "$(cd "$(dirname "$0")" && pwd)" ]; then
   "$local_hook" "$@" || exit $?
 fi
 
-# ---------- High-Trust declarative contract (.agent-verify.json) ----------
-# Repos that declare `.agent-verify.json` run `paf verify --mode pre-push`
-# (Dune Architecture static checks + configured lint/typecheck/unit_test/smoke).
-# When invoked from `paf ship`, PAF_PRE_PUSH_VERIFIED=<head_sha> avoids running
-# the identical suite twice back-to-back on the exact same commit.
+# Declarative `.agent-verify.json` contract (`PAF_PRE_PUSH_VERIFIED` skips duplicate check from `paf ship`).
 if [ -f "$repo_root/.agent-verify.json" ]; then
   head_sha="$(git -C "$repo_root" rev-parse HEAD 2>/dev/null)"
   if [ -n "$head_sha" ] && [ "${PAF_PRE_PUSH_VERIFIED:-}" = "$head_sha" ]; then
@@ -32,9 +24,7 @@ if [ -f "$repo_root/.agent-verify.json" ]; then
     exit 1
   fi
   echo "[pre-push] paf verify (.agent-verify.json) ..."
-  # Unset GIT_DIR / GIT_WORK_TREE / GIT_COMMON_DIR exported by git hook execution
-  # so child test suites running `git init` or `git config` in temp dirs never
-  # inherit and mutate the pushed repository's `.git/config`.
+  # Unset git-exported local env vars so child test suites using temp repos do not mutate this repo.
   if ! (
     for v in $(git rev-parse --local-env-vars 2>/dev/null); do unset "$v"; done
     "$paf_bin" verify --repo "$repo_root" --mode pre-push
@@ -45,15 +35,8 @@ if [ -f "$repo_root/.agent-verify.json" ]; then
   exit 0
 fi
 
-# ── ADAPT PER INSTANCE ───────────────────────────────────────────
-# Repos where a build must pass before pushing, matched on the origin repo name.
-# Deliberately opt-in rather than "any repo with a build script": forcing a build
-# on every push in every JS repo is a workflow change nobody agreed to, and a
-# guard that fires where it was not wanted is a guard that gets turned off.
-# 2026-09-11 (Leo): every LIS NestJS service, so the DI boot smoke that follows
-# the build covers them all. Repos with a build but no NestJS stay out.
+# Opt-in NestJS build + DI smoke gate keyed by origin repo name.
 BUILD_GATE_REPOS='lis-backend-emr-v2|LIS-transformer-v2|LIS-transformer|LIS-backend-coreSamples|LIS-backend-dashboard|LIS-backend-results-web|LIS-backend-results-core|LIS-backend-results-grpc|LIS-Sample|LIS-interactive-report|LIS-notification-center|LIS-setting-consumer|LIS-Shipping|Portal-Calendar'
-# ─────────────────────────────────────────────────────────────────
 
 origin="$(git -C "$repo_root" remote get-url origin 2>/dev/null)"
 repo_name="$(basename "${origin%.git}")"
@@ -62,15 +45,7 @@ echo "$repo_name" | grep -qE "^($BUILD_GATE_REPOS)$" || exit 0
 cd "$repo_root" || exit 0
 log_prefix="/tmp/${repo_name}-prepush"
 
-# prisma is regenerated first only if this repo actually uses it: switching
-# branches leaves the generated client matching the OTHER branch's schema, and
-# the resulting type errors look exactly like someone else's pre-existing
-# breakage. That misattribution is the whole reason this gate exists.
-# Prefer the repo's own generate script when it has one: multi-schema repos
-# (measured 2026-09-11: one with 8 schemas, one with 6) generate every client
-# from that script, and a bare `npx prisma generate` only refreshes the default
-# schema — leaving the other clients on the previous branch's shape, which is
-# the exact misattribution described above.
+# Prefer repo multi-schema prisma generate script over bare `npx prisma generate`.
 if [ -f "$repo_root/prisma/schema.prisma" ] || grep -q '"prisma"' "$repo_root/package.json" 2>/dev/null; then
   gen_cmd="npx prisma generate"
   for script in prisma:generate generate:prisma prisma:generate:all; do
@@ -102,16 +77,7 @@ if [ -f "$repo_root/package.json" ] && grep -q '"build"' "$repo_root/package.jso
   fi
   echo "[pre-push] build OK"
 
-  # ---------- Nest DI boot smoke ----------
-  # 2026-09-10: this very build gate passed and both new pods crash-looped on
-  # boot. An @Injectable constructor param typed as an interface (or merely
-  # marked `?`) is a REQUIRED provider registered under `Object` as far as Nest
-  # is concerned; tsc cannot see that, and unit specs that `new` the service by
-  # hand or stub the new provider never ask the real injector. Booting the
-  # compiled app for a few seconds does: the injector reports an unresolved
-  # dependency within ~1 s, long before any database or broker is needed.
-  # Scope: repos already in the gate list whose package.json depends on
-  # @nestjs/core. The smoke runs with an empty environment (see lib/).
+  # Boot compiled NestJS app in empty env to catch unresolved DI providers tsc/unit tests miss.
   if grep -q '"@nestjs/core"' "$repo_root/package.json" 2>/dev/null; then
     echo "[pre-push] nest DI smoke ..."
     if ! DI_SMOKE_LOG="$log_prefix-di-smoke.log" bash "$(dirname "$0")/lib/nest-di-smoke.sh" "$repo_root"; then
@@ -127,22 +93,10 @@ if [ -f "$repo_root/package.json" ] && grep -q '"build"' "$repo_root/package.jso
   fi
 fi
 
-# ---------- related unit tests ----------
-# "Test before push" (ENGINEERING-LESSONS) lived only as prose until 2026-09-18:
-# the build gate proves the code compiles, the DI smoke proves the graph
-# resolves, and neither proves a single branch of the new logic behaves.
-# INCIDENT-20260601 was a SFTP patch pushed on a green build alone.
-# This runs the jest suites that import the TypeScript changed since the branch
-# left main (`jest --findRelatedTests`), not the whole suite: measured
-# 2026-09-18, one emr-v2 service file -> 7 suites in 6 s; a transformer-v2 hub
-# file -> 33 suites in 60 s; the full suites are minutes. Opt-in by repo name,
-# like the build gate, and for the same reason.
+# Opt-in related unit tests (`jest --findRelatedTests`) for TS files changed since default branch.
 TEST_GATE_REPOS='lis-backend-emr-v2|LIS-transformer-v2'
 if echo "$repo_name" | grep -qE "^($TEST_GATE_REPOS)$" \
    && [ -f "$repo_root/package.json" ] && grep -q '"jest"' "$repo_root/package.json" 2>/dev/null; then
-  # Base = where this branch left the default branch. origin/main is preferred
-  # over the push's remote sha (stdin) because a first push of a new branch has
-  # no remote sha, and a chained repo-local hook may already have drained stdin.
   test_base=""
   for ref in origin/main origin/master; do
     if git rev-parse -q --verify "$ref^{commit}" >/dev/null 2>&1; then
@@ -154,9 +108,6 @@ if echo "$repo_name" | grep -qE "^($TEST_GATE_REPOS)$" \
   if [ -z "$test_base" ]; then
     echo "[pre-push] related tests: no origin/main, origin/master or upstream to diff against — skipped"
   else
-    # Source and spec files under the code roots; specs select themselves.
-    # Integration / e2e specs need live infrastructure and stay out, as do
-    # declaration files and files deleted on the branch.
     changed_ts="$(git diff --name-only --diff-filter=ACMR "$test_base" HEAD -- '*.ts' 2>/dev/null \
       | grep -E '^(src|apps|libs)/' \
       | grep -vE '\.(integration|e2e)[-.]spec\.ts$|\.e2e-spec\.ts$|\.d\.ts$' \
@@ -164,8 +115,6 @@ if echo "$repo_name" | grep -qE "^($TEST_GATE_REPOS)$" \
     if [ -z "$changed_ts" ]; then
       echo "[pre-push] related tests: no TypeScript changed since $(git rev-parse --short "$test_base") — skipped"
     else
-      # `npm test` would run the repo's pretest (emr-v2: prisma generate for the
-      # test schema); calling jest directly skips it, so run it here when present.
       if grep -qE '"pretest"[[:space:]]*:' "$repo_root/package.json" 2>/dev/null; then
         if ! npm run -s pretest > "$log_prefix-pretest.log" 2>&1; then
           echo ""

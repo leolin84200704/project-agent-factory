@@ -1,33 +1,5 @@
 #!/usr/bin/env python3
-"""
-Longitudinal agent-behavior metrics from Claude Code session transcripts.
-
-Answers "is the agent needing me less over time?" with signals that are immune
-to LLM-judge bias and self-perception (METR 2025: devs self-estimated +20%
-while actually -19%):
-
-  - interventions/session  — user text prompts after the first one
-  - interrupts/session     — "[Request interrupted by user]" markers
-  - longest autonomous streak — max consecutive tool calls between user prompts
-  - tool calls per user prompt
-  - auto-approve share     — share of prompts sent under bypassPermissions/acceptEdits
-
-Optionally (--repo) git outcome metrics for a target repo:
-  - agent-authored commits (Co-Authored-By: Claude) in the window
-  - line survival: % of lines added by agent commits (>7d old) still present
-    at HEAD (git blame) — GitClear-style churn signal
-  - reverts touching agent commits
-
-Sessions are read from ~/.claude/projects/{slug}/*.jsonl for every path in
-WATCH_PATHS (ADAPT PER INSTANCE). Sidechain (subagent) lines are excluded.
-
-Usage:
-  python3 scripts/agent-metrics.py                      # last 90 days, stdout
-  python3 scripts/agent-metrics.py --days 30
-  python3 scripts/agent-metrics.py --label weekly-2026-08-15   # save snapshot
-  python3 scripts/agent-metrics.py --diff weekly-2026-08-08    # compare
-  python3 scripts/agent-metrics.py --repo ~/personal_project/industry-intel
-"""
+"""Longitudinal agent-behavior metrics from Claude Code transcripts and git blame churn."""
 from __future__ import annotations
 
 import argparse
