@@ -346,16 +346,27 @@ def _governance_files_touched(repo: Path, pr_data: dict[str, Any] | None, base_b
                         truncated = False
                     break
     extra_human_only: set[str] = set()
+    malformed_human_only = False
     if (repo / ".agent-verify.json").is_file():
         try:
             wt_cfg = json.loads((repo / ".agent-verify.json").read_text(encoding="utf-8"))
             if isinstance(wt_cfg, dict):
-                extra_human_only |= _normalize_rel_paths(wt_cfg.get("human_only_files")) or set()
+                parsed_wt_ho = _normalize_rel_paths(wt_cfg.get("human_only_files"))
+                if parsed_wt_ho is None:
+                    malformed_human_only = True
+                else:
+                    extra_human_only |= parsed_wt_ho
+            else:
+                malformed_human_only = True
         except (OSError, TypeError, ValueError):
-            pass
+            malformed_human_only = True
     base_cfg_for_paths = _base_verify_contract(repo, base_branch)
     if base_cfg_for_paths is not None:
-        extra_human_only |= _normalize_rel_paths(base_cfg_for_paths.get("human_only_files")) or set()
+        parsed_base_ho = _normalize_rel_paths(base_cfg_for_paths.get("human_only_files"))
+        if parsed_base_ho is None:
+            malformed_human_only = True
+        else:
+            extra_human_only |= parsed_base_ho
     matched = sorted(
         {
             p
@@ -364,6 +375,8 @@ def _governance_files_touched(repo: Path, pr_data: dict[str, Any] | None, base_b
             or re.sub(r"^(?:\./)+", "", p) in extra_human_only
         }
     )
+    if malformed_human_only and paths:
+        matched.append("<malformed-human-only-files>")
     if truncated:
         matched.append(f"<truncated-pr-files:{len(pr_paths)}/{expected_count}>")
     elif unknown:

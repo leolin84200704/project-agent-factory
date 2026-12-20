@@ -79,33 +79,43 @@ else
   FAIL=1
 fi
 
-# 6. Human-only file (`human_only_files: ["CORE.md"]`) is hard-blocked on both first attempt and retry,
-#    even when PAF_AUTONOMOUS=0, and even if working-tree `.agent-verify.json` strips `human_only_files`
-#    after `HEAD` committed it.
+# 6. Human-only file (`human_only_files: ["CORE.md", "notes.ipynb"]`) is hard-blocked on first attempt,
+#    retry, `.tool_input.path` payloads, and `NotebookEdit` `.tool_input.notebook_path` payloads, even when
+#    PAF_AUTONOMOUS=0, and even if working-tree `.agent-verify.json` strips `human_only_files` after `HEAD`.
 mkdir -p "$TMP_ROOT/human-repo"
 cat <<'EOF' > "$TMP_ROOT/human-repo/.agent-verify.json"
-{"version":1,"human_only_files":["CORE.md"]}
+{"version":1,"human_only_files":["CORE.md","notes.ipynb"]}
 EOF
 echo '# CORE' > "$TMP_ROOT/human-repo/CORE.md"
+echo '{}' > "$TMP_ROOT/human-repo/notes.ipynb"
 git -C "$TMP_ROOT/human-repo" init -q -b main
 git -C "$TMP_ROOT/human-repo" config user.email t@t
 git -C "$TMP_ROOT/human-repo" config user.name t
-git -C "$TMP_ROOT/human-repo" add .agent-verify.json CORE.md
+git -C "$TMP_ROOT/human-repo" add .agent-verify.json CORE.md notes.ipynb
 git -C "$TMP_ROOT/human-repo" -c core.hooksPath=/dev/null commit -qm init
+
+run_hook_raw() {
+  local payload="$1"
+  PAF_AUTONOMOUS=0 bash "$HOOK" <<<"$payload"
+}
 
 set +e
 run_hook "$TMP_ROOT/human-repo" "CORE.md" 0 >/dev/null 2>&1
 rc_ho1=$?
 run_hook "$TMP_ROOT/human-repo" "$TMP_ROOT/human-repo/CORE.md" 0 >/dev/null 2>&1
 rc_ho2=$?
+run_hook_raw "{\"session_id\":\"$SESSION\",\"cwd\":\"$TMP_ROOT/human-repo\",\"tool_input\":{\"path\":\"CORE.md\"}}" >/dev/null 2>&1
+rc_ho_path=$?
+run_hook_raw "{\"session_id\":\"$SESSION\",\"cwd\":\"$TMP_ROOT/human-repo\",\"tool_input\":{\"notebook_path\":\"notes.ipynb\"}}" >/dev/null 2>&1
+rc_ho_nb=$?
 echo '{"version":1}' > "$TMP_ROOT/human-repo/.agent-verify.json"
 run_hook "$TMP_ROOT/human-repo" "CORE.md" 0 >/dev/null 2>&1
 rc_ho_stripped=$?
 set -e
-if [[ "$rc_ho1" -eq 2 && "$rc_ho2" -eq 2 && "$rc_ho_stripped" -eq 2 ]]; then
-  echo "PASS human_only_files (CORE.md) unconditionally hard-blocked across retries and HEAD fallback"
+if [[ "$rc_ho1" -eq 2 && "$rc_ho2" -eq 2 && "$rc_ho_path" -eq 2 && "$rc_ho_nb" -eq 2 && "$rc_ho_stripped" -eq 2 ]]; then
+  echo "PASS human_only_files hard-blocked across retries, path/notebook_path payloads, and HEAD fallback"
 else
-  echo "FAIL human_only_files guard: rc1=$rc_ho1 rc2=$rc_ho2 stripped=$rc_ho_stripped (expected 2, 2, 2)"
+  echo "FAIL human_only_files guard: rc1=$rc_ho1 rc2=$rc_ho2 path=$rc_ho_path nb=$rc_ho_nb stripped=$rc_ho_stripped (expected all 2)"
   FAIL=1
 fi
 

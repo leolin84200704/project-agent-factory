@@ -11,7 +11,7 @@
 #    existing verification assets is hard-blocked.
 
 INPUT=$(cat)
-FILE=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // empty')
+FILE=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // .tool_input.notebook_path // empty')
 CWD=$(echo "$INPUT" | jq -r '.cwd // empty')
 SESSION=$(echo "$INPUT" | jq -r '.session_id // "nosession"')
 [ -z "$FILE" ] && exit 0

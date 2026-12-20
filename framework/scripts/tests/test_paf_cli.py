@@ -1686,13 +1686,14 @@ sys.exit(1)
                 "zone": "autonomous",
                 "default_branch": "main",
                 "allow_lint_only": True,
-                "human_only_files": ["CORE.md"],
+                "human_only_files": ["CORE.md", "CUSTOM_L0.txt"],
                 "commands": {},
             }
         ),
         encoding="utf-8",
     )
     (ho_repo / "CORE.md").write_text("l0 v1\n", encoding="utf-8")
+    (ho_repo / "CUSTOM_L0.txt").write_text("custom l0 v1\n", encoding="utf-8")
     (ho_repo / "AGENTS.md").write_text("l1 v1\n", encoding="utf-8")
     subprocess.run(["git", "add", "."], cwd=ho_repo, check=True)
     subprocess.run(
@@ -1755,6 +1756,11 @@ sys.exit(1)
         ["CORE.md"],
         ["--approved-governance"],
     )
+    r_ho_custom_paused = ho_check_branch(
+        "l0-custom-edit",
+        lambda: (ho_repo / "CUSTOM_L0.txt").write_text("custom l0 v2\n", encoding="utf-8"),
+        ["CUSTOM_L0.txt"],
+    )
     r_ho_strip = ho_check_branch(
         "l0-strip",
         lambda: (ho_repo / ".agent-verify.json").write_text(
@@ -1769,6 +1775,7 @@ sys.exit(1)
         "PAUSED_FOR_GOVERNANCE_APPROVAL" in r_ho_agents.stdout
         or "MERGE_READY" not in r_ho_agents.stdout
         or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_core_paused.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_custom_paused.stdout
         or "MERGE_READY" not in r_ho_core_approved.stdout
         or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_strip.stdout
     ):
@@ -1776,6 +1783,7 @@ sys.exit(1)
             "FAIL human_only_files gate: "
             f"agents={r_ho_agents.stdout.strip()!r} "
             f"core_paused={r_ho_core_paused.stdout.strip()!r} "
+            f"custom_paused={r_ho_custom_paused.stdout.strip()!r} "
             f"core_approved={r_ho_core_approved.stdout.strip()!r} "
             f"strip={r_ho_strip.stdout.strip()!r}"
         )
