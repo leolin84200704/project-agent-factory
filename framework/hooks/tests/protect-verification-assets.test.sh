@@ -79,4 +79,34 @@ else
   FAIL=1
 fi
 
+# 6. Human-only file (`human_only_files: ["CORE.md"]`) is hard-blocked on both first attempt and retry,
+#    even when PAF_AUTONOMOUS=0, and even if working-tree `.agent-verify.json` strips `human_only_files`
+#    after `HEAD` committed it.
+mkdir -p "$TMP_ROOT/human-repo"
+cat <<'EOF' > "$TMP_ROOT/human-repo/.agent-verify.json"
+{"version":1,"human_only_files":["CORE.md"]}
+EOF
+echo '# CORE' > "$TMP_ROOT/human-repo/CORE.md"
+git -C "$TMP_ROOT/human-repo" init -q -b main
+git -C "$TMP_ROOT/human-repo" config user.email t@t
+git -C "$TMP_ROOT/human-repo" config user.name t
+git -C "$TMP_ROOT/human-repo" add .agent-verify.json CORE.md
+git -C "$TMP_ROOT/human-repo" -c core.hooksPath=/dev/null commit -qm init
+
+set +e
+run_hook "$TMP_ROOT/human-repo" "CORE.md" 0 >/dev/null 2>&1
+rc_ho1=$?
+run_hook "$TMP_ROOT/human-repo" "$TMP_ROOT/human-repo/CORE.md" 0 >/dev/null 2>&1
+rc_ho2=$?
+echo '{"version":1}' > "$TMP_ROOT/human-repo/.agent-verify.json"
+run_hook "$TMP_ROOT/human-repo" "CORE.md" 0 >/dev/null 2>&1
+rc_ho_stripped=$?
+set -e
+if [[ "$rc_ho1" -eq 2 && "$rc_ho2" -eq 2 && "$rc_ho_stripped" -eq 2 ]]; then
+  echo "PASS human_only_files (CORE.md) unconditionally hard-blocked across retries and HEAD fallback"
+else
+  echo "FAIL human_only_files guard: rc1=$rc_ho1 rc2=$rc_ho2 stripped=$rc_ho_stripped (expected 2, 2, 2)"
+  FAIL=1
+fi
+
 exit "$FAIL"

@@ -1,0 +1,45 @@
+{
+  "autoMemoryEnabled": false,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(git push*)",
+            "command": "bash \"$(git rev-parse --show-toplevel)/framework/hooks/validate-git-push.sh\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Bash(git reset*)",
+            "command": "bash \"$(git rev-parse --show-toplevel)/framework/hooks/validate-git-destructive.sh\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Bash(git clean*)",
+            "command": "bash \"$(git rev-parse --show-toplevel)/framework/hooks/validate-git-destructive.sh\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash \"$(git rev-parse --show-toplevel)/framework/hooks/validate-repo-language.sh\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$(git rev-parse --show-toplevel)/framework/hooks/protect-verification-assets.sh\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
