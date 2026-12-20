@@ -42,9 +42,10 @@ def clean_env() -> dict[str, str]:
     return env
 
 
-def build(root: Path, contract: dict | None, sizes: dict[str, int]) -> None:
-    for name, size in sizes.items():
-        (root / name).write_text("x" * size, encoding="utf-8")
+def build(root: Path, contract: dict | None, sizes: dict[str, int | str]) -> None:
+    for name, spec in sizes.items():
+        text = spec if isinstance(spec, str) else ("x" * spec)
+        (root / name).write_text(text, encoding="utf-8")
     if contract is not None:
         (root / ".agent-verify.json").write_text(json.dumps(contract), encoding="utf-8")
     env = clean_env()
@@ -180,6 +181,83 @@ def main() -> int:
         1,
         "missing from the working tree",
         after=lambda r: (r / "AGENTS.md").unlink(),
+    )
+
+    with_l0_limit = {
+        "version": 1,
+        "bootstrap": {
+            "ceiling_bytes": 5000,
+            "files": ["CORE.md", "AGENTS.md"],
+            "file_limits": {"CORE.md": {"max_cjk_chars": 200, "max_en_words": 150}},
+        },
+    }
+    cjk_char = "\u4e2d"
+    case(
+        "per-file CJK count at exact 200 limit passes",
+        with_l0_limit,
+        {"CORE.md": cjk_char * 200, "AGENTS.md": 100},
+        0,
+    )
+    case(
+        "per-file CJK count over 200 limit fails",
+        with_l0_limit,
+        {"CORE.md": cjk_char * 201, "AGENTS.md": 100},
+        1,
+        "201 CJK chars, over the 200 ceiling",
+    )
+    case(
+        "per-file English word count at exact 150 limit passes",
+        with_l0_limit,
+        {"CORE.md": " ".join(["rule"] * 150), "AGENTS.md": 100},
+        0,
+    )
+    case(
+        "per-file English word count over 150 limit fails",
+        with_l0_limit,
+        {"CORE.md": " ".join(["rule"] * 151), "AGENTS.md": 100},
+        1,
+        "151 English words, over the 150 ceiling",
+    )
+    case(
+        "mixed CJK and English within combined 100% budget passes",
+        with_l0_limit,
+        {"CORE.md": (cjk_char * 180) + " Leo emoji file:///Users/demo/a/b/c/d/e", "AGENTS.md": 100},
+        0,
+    )
+    case(
+        "mixed CJK and English exceeding combined 100% budget fails",
+        with_l0_limit,
+        {"CORE.md": (cjk_char * 150) + " " + " ".join(["word"] * 100), "AGENTS.md": 100},
+        1,
+        "combined bilingual budget",
+    )
+    case(
+        "boolean per-file limit fails instead of acting as 1",
+        {
+            "version": 1,
+            "bootstrap": {
+                "ceiling_bytes": 5000,
+                "files": ["CORE.md"],
+                "file_limits": {"CORE.md": {"max_cjk_chars": True}},
+            },
+        },
+        {"CORE.md": cjk_char},
+        1,
+        "positive integer",
+    )
+    case(
+        "empty per-file limit spec fails",
+        {
+            "version": 1,
+            "bootstrap": {
+                "ceiling_bytes": 5000,
+                "files": ["CORE.md"],
+                "file_limits": {"CORE.md": {}},
+            },
+        },
+        {"CORE.md": "ok"},
+        1,
+        "must set `max_cjk_chars` and/or `max_en_words`",
     )
 
     if failures:

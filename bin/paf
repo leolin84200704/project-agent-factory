@@ -218,11 +218,26 @@ GOVERNANCE_FILE_RE = re.compile(
 )
 
 
-def _base_governance_requires_human(repo: Path, base_branch: str, gov_files: list[str]) -> bool | None:
-    """Read `governance_requires_human` from the base branch's `.agent-verify.json`.
+def _normalize_rel_paths(raw: Any) -> set[str] | None:
+    if raw is None:
+        return set()
+    if not isinstance(raw, list):
+        return None
+    out: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            return None
+        norm = re.sub(r"^(?:\./)+", "", item.strip())
+        if norm:
+            out.add(norm)
+    return out
+
+
+def _base_verify_contract(repo: Path, base_branch: str) -> dict[str, Any] | None:
+    """Read `.agent-verify.json` from the base branch.
 
     Returns None when the base config cannot be read. A PR must not be able to strip its own human gate,
-    so the caller trusts the base branch, not the PR's working tree, for this flag.
+    so callers trust the base branch in addition to the PR's working tree.
     """
     for ref in (f"origin/{base_branch}", base_branch):
         res = _git(repo, "show", f"{ref}:.agent-verify.json", check=False)
@@ -231,10 +246,18 @@ def _base_governance_requires_human(repo: Path, base_branch: str, gov_files: lis
         try:
             base_cfg = json.loads(res.stdout)
         except (TypeError, ValueError):
-            continue
+            return None
         if isinstance(base_cfg, dict):
-            return bool(base_cfg.get("governance_requires_human", False))
+            return base_cfg
+        return None
     return None
+
+
+def _base_governance_requires_human(repo: Path, base_branch: str, gov_files: list[str]) -> bool | None:
+    base_cfg = _base_verify_contract(repo, base_branch)
+    if base_cfg is None:
+        return None
+    return bool(base_cfg.get("governance_requires_human", False))
 
 
 def _governance_needs_human(
@@ -247,18 +270,37 @@ def _governance_needs_human(
 ) -> bool:
     """Governance/permission-file PRs merge on heterogeneous dual-model consensus alone (Leo, 2026-11-16).
 
-    Leo's explicit approval is still required when the PR has no verified dual-model consensus on its head
-    SHA (for example a single-model blind-review receipt), or when the repo opts back in with
-    `"governance_requires_human": true` in `.agent-verify.json`. The flag is honored if either the base
-    branch or the working tree sets it; when the PR edits `.agent-verify.json` and the base config cannot
-    be read, the gate fails closed.
+    Leo's explicit approval is still required when:
+    1. A PR modifies any path declared in `human_only_files` (such as L0 `CORE.md`), or strips an entry
+       from the base branch's `human_only_files`.
+    2. The PR has no verified dual-model consensus on its head SHA.
+    3. The repo opts in with `"governance_requires_human": true` in `.agent-verify.json`.
     """
     if not gov_files or getattr(args, "approved_governance", False) or getattr(args, "approved_main", False):
         return False
-    base_flag = _base_governance_requires_human(repo, base_branch, gov_files)
+    base_cfg = _base_verify_contract(repo, base_branch)
     edits_verify_cfg = any(p.rsplit("/", 1)[-1] == ".agent-verify.json" for p in gov_files)
-    if base_flag is None and edits_verify_cfg:
+    if base_cfg is None and edits_verify_cfg:
         return True
+    cur_human_only = _normalize_rel_paths(cfg.get("human_only_files"))
+    if cur_human_only is None:
+        return True
+    base_human_only = _normalize_rel_paths(base_cfg.get("human_only_files")) if base_cfg is not None else set()
+    if base_human_only is None:
+        return True
+    if not base_human_only.issubset(cur_human_only):
+        return True
+    protected_human_only = cur_human_only | base_human_only
+    if protected_human_only:
+        for touched in gov_files:
+            norm_touched = re.sub(r"^(?:\./)+", "", touched)
+            if (
+                norm_touched in protected_human_only
+                or norm_touched.startswith("<truncated-pr-files:")
+                or norm_touched == "<unknown-pr-files>"
+            ):
+                return True
+    base_flag = bool(base_cfg.get("governance_requires_human", False)) if base_cfg is not None else False
     if base_flag or bool(cfg.get("governance_requires_human", False)):
         return True
     return not consensus_approved
@@ -303,7 +345,25 @@ def _governance_files_touched(repo: Path, pr_data: dict[str, Any] | None, base_b
                     if expected_count is not None and len(set(paths)) >= expected_count:
                         truncated = False
                     break
-    matched = sorted({p for p in paths if GOVERNANCE_FILE_RE.search(re.sub(r"^(?:\./)+", "", p))})
+    extra_human_only: set[str] = set()
+    if (repo / ".agent-verify.json").is_file():
+        try:
+            wt_cfg = json.loads((repo / ".agent-verify.json").read_text(encoding="utf-8"))
+            if isinstance(wt_cfg, dict):
+                extra_human_only |= _normalize_rel_paths(wt_cfg.get("human_only_files")) or set()
+        except (OSError, TypeError, ValueError):
+            pass
+    base_cfg_for_paths = _base_verify_contract(repo, base_branch)
+    if base_cfg_for_paths is not None:
+        extra_human_only |= _normalize_rel_paths(base_cfg_for_paths.get("human_only_files")) or set()
+    matched = sorted(
+        {
+            p
+            for p in paths
+            if GOVERNANCE_FILE_RE.search(re.sub(r"^(?:\./)+", "", p))
+            or re.sub(r"^(?:\./)+", "", p) in extra_human_only
+        }
+    )
     if truncated:
         matched.append(f"<truncated-pr-files:{len(pr_paths)}/{expected_count}>")
     elif unknown:

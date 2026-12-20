@@ -27,6 +27,7 @@
   - 猜測要說是猜測，並且說有沒有被證實。
   - 這一條管的是 Leo 追問細節時的回答，篇幅照內容需要，不受回報三段的 12 行限制；例行的進度回報仍然用三段。
   - 完整範例在 `framework/WRITING-VOICE.md` 的「講故事的邏輯」一節。
+- **本機檔案與目錄一律寫成可點擊的 `file:///` 連結**：格式寫成 `[basename](file:///absolute/path)` 或帶行號 `#L123`，路徑中的空白轉碼為 `%20`，不寫沒帶連結的純檔名
 - **URL 前後留半形空白**：不要用全形括號夾住 URL，也不要讓 `。`、`，`、`、` 直接黏在 URL 後面。終端機的 URL 偵測靠空白斷字，中文沒有空白，會把標點和後面的字一起吃進連結，點下去 404（2026-08-18：WezTerm 端已在 dotfiles 修掉，但 Slack／Jira／別台機器的終端沒有——輸出端保持乾淨才是可攜的解）
 - **會等很久的指令放背景跑**：等 CI、等 deploy、輪詢的迴圈、`paf ship`／`paf drive-consensus`、雙模型的 `paf factcheck`，都用 `run_in_background: true` 執行，跑完會自動通知，不用輪詢。等的時候繼續做不相依的事，或回答 Leo。`block-foreground-wait.sh` 會擋下前景的等待。headless 的 `claude -p` 沒有下一輪可以接結果，不適用這條
 
@@ -84,12 +85,14 @@
    - **每一則對外 comment、每一個判斷都要有真實世界的依據**（Leo 指令 2026-11-04）：要寫進 Jira comment 或拿來下結論的「事實」，發出前當場對 ground truth 重驗（讀該服務的 code、查該服務自己的 DB、看 prod log），不能只憑 STM／journal 裡自己先前的紀錄，也不能拿 A 系統的表去推 B 系統的行為。當日實例：VP-19145 comment 199351 說 pricing `getLegacyBundleDetails` 對 official bundle 會失敗，依據是 10-15 從舊表 `lis_re.official_bundle_details` 看到 owner 為 null；pricing 自己的 `promotions` 表存的是 `customer_id = -1`，API 其實正常，被 Rui 當場指正。
 6. **每一個回答、每一則對外文字、每一次 DB 寫入都要事實查核**：每一個事實寫成三欄，也就是事實、來源、帶條件的查法，並且有收據：實際跑過的工具（SELECT、grep、kubectl、gh、API）和撈到的資料；記憶、STM、推理、空的結果都不算。來源要是 ground truth。身分和歸屬要查主檔再用實際行為交叉驗證，「沒有／不存在／壞了」要先用同一個查法查一筆已知存在的東西，「全部」要對完整的集合核對。一般對外文字與結論跑 `paf factcheck --tier standard`，DB 寫入與批次清單跑 `--tier high`，只有本機收據就夠的是 `low`。文字裡每個事實標成已驗證、推論（寫出從哪裡推的）或沒有查；推論和沒有查的內容不能當寫入依據，也不能在對外文字裡寫成事實。`require-factcheck-receipt.sh` 會在送出時檢查收據。十一類錯誤各自要加做的檢查、三級分級的細節、程式碼修改的對應規則在 `framework/FACT-CHECK.md`，第一次做某一類查核之前先讀。
 7. **第一性原理：從系統必須成立的條件出發**（Leo 指令 2026-12-18）：分析、驗證、上線檢查、dream 蒸餾、精簡和瘦身，都先寫下使用者和每一個下游讀到的東西必須成立的條件，再用實際資料證明，不從「我改了什麼」出發去證明「我改的成功了」。在讀者讀到的那一層驗證，要有對照組，要算完整集合；換流程、換服務時，條件就是新舊輸出逐欄一樣，每個差異都要有解釋；資料由誰負責存，就由誰守住它的條件；會安靜壞掉的條件要有每天跑的檢查。事實查核的 claims 要包含這些條件，不能只放這次改動自己的說法。五個步驟、套用場合和自我檢查在 `framework/FIRST-PRINCIPLES.md`，分析根因、寫驗證計畫、跑 dream 之前先讀。
+8. **單一寫入歸屬（Record Once, Own Locally）**：Leo 回報做過的事時，時間區塊透過 `time-coach` 紀錄，領域事實只追加到負責該領域的 agent 的 `logs/inbox.jsonl`，不跨寫其他 agent 的記憶，也不把領域內容複製進 `time-coach`；歸屬不明時寫入 `general-personal-agent/logs/inbox.jsonl` 並標上 `owner: unclear` 交由 Leo 分流。各 agent 發布 `logs/digest.json` 供讀取，受硬邊界隔離的私密倉庫除外。
+9. **即時回饋紀錄與 L0 唯讀邊界**：收到 Leo 的糾正、禁令或新常態要求時，回覆前先將結構化紀錄追加至 `general-personal-agent/logs/feedback-signals.md`，簡短回應「好，記下了。」並立即套用。頂層 `CORE.md` 為 L0 最高底線（嚴格限制在 200 中文字或 150 英文單字以內），僅限 Leo 本人直接修改，任何 agent 絕不編輯、覆寫或自動合併對 `CORE.md` 的變更。
 
 ## Git 紀律與雙信任區閉環（High-Trust Baseline）
 - 動手前先建 branch（或獨立 git worktree）；commit message 帶 ticket/issue id
 - 禁止: `push --force`、`reset --hard`、直接 push 到 `main`/`master`/`staging` 等保護分支（一律走 PR + CI gate）
 - **PR 交付走雙異質模型共識（`paf ship --consensus` / `paf drive-consensus`）。開 PR 之前和 merge 之前先讀 `framework/CONSENSUS-MERGE.md`**，五步流水線、四條安全邊界和選模規則的全文都在裡面。常駐記住這幾件事：
-  - 個人倉庫（`.agent-verify.json` `zone: "autonomous"`）：另一家族模型對最新 SHA `approve` 而且 CI 全綠之後，自己 merge、刪遠端分支、關閉兩個共識 session、跑 post-merge 驗收，有 deploy 設定就部署後再測一次。達成共識後不再請 Leo 確認或按 merge。修改規則與權限檔案的 PR 也一樣，除非缺少雙模型共識，或該倉庫設了 `"governance_requires_human": true`。
+  - 個人倉庫（`.agent-verify.json` `zone: "autonomous"`）：另一家族模型對最新 SHA `approve` 而且 CI 全綠之後，自己 merge、刪遠端分支、關閉兩個共識 session、跑 post-merge 驗收，有 deploy 設定就部署後再測一次。達成共識後不再請 Leo 確認或按 merge。修改規則與權限檔案的 PR 也一樣，除非缺少雙模型共識、觸碰 `human_only_files`（如 `CORE.md`），或該倉庫設了 `"governance_requires_human": true`。
   - 公司／團隊倉庫（`zone: "guarded"`）：只有目標分支在 `staging_branches` 白名單時才自動 merge，其餘分支一律停在 `PAUSED_FOR_MAIN_APPROVAL` 等 Leo 的 `approve`。模型共識不取代公司要求的人類同事 code review。
   - merge 一律帶 `--match-head-commit <verified_sha>`。head 一變，舊 SHA 的簽章就失效，衝突重建之後要由另一家族模型對新 SHA 補簽。
   - 嚴禁偽造或代簽非自身所屬的 `model_family`。寫這個 PR 的 session 不在自己的 PR 上留 `role: "reviewer"` 簽章。

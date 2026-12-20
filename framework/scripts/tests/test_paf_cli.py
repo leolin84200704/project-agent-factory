@@ -1673,6 +1673,116 @@ sys.exit(1)
     else:
         print("PASS paf select-model returns deterministic four-role model routing plan")
 
+    # 28. `human_only_files` (such as L0 `CORE.md`) always pause for `--approved-governance` even with
+    #     verified dual-model consensus, while non-human-only governance files (`AGENTS.md`) still merge on
+    #     consensus; stripping an entry from `human_only_files` on a branch also pauses.
+    ho_repo = pathlib.Path(tempfile.mkdtemp())
+    subprocess.run(["git", "init", "-b", "main"], cwd=ho_repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.test"], cwd=ho_repo, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=ho_repo, check=True)
+    (ho_repo / ".agent-verify.json").write_text(
+        json.dumps(
+            {
+                "zone": "autonomous",
+                "default_branch": "main",
+                "allow_lint_only": True,
+                "human_only_files": ["CORE.md"],
+                "commands": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (ho_repo / "CORE.md").write_text("l0 v1\n", encoding="utf-8")
+    (ho_repo / "AGENTS.md").write_text("l1 v1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=ho_repo, check=True)
+    subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", "init"],
+        cwd=ho_repo,
+        check=True,
+        capture_output=True,
+    )
+
+    def ho_check_branch(branch_name: str, mutate_fn, touched: list[str], extra_args: list[str] | None = None):
+        subprocess.run(["git", "checkout", "main"], cwd=ho_repo, check=True, capture_output=True)
+        subprocess.run(["git", "checkout", "-B", branch_name], cwd=ho_repo, check=True, capture_output=True)
+        mutate_fn()
+        subprocess.run(["git", "add", "."], cwd=ho_repo, check=True)
+        subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", branch_name],
+            cwd=ho_repo,
+            check=True,
+            capture_output=True,
+        )
+        b_sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ho_repo, text=True, capture_output=True, check=True
+        ).stdout.strip()
+        fix = ho_repo / ".git" / f"pr-{branch_name}.json"
+        fix.write_text(
+            json.dumps(
+                {
+                    "number": 201,
+                    "url": "https://example.test/pr/201",
+                    "state": "OPEN",
+                    "headRefName": branch_name,
+                    "baseRefName": "main",
+                    "headRefOid": b_sha,
+                    "body": f'<!-- paf-consensus: {{"role":"author","model_family":"claude","head_sha":"{b_sha}","round":1}} -->',
+                    "comments": [
+                        {
+                            "body": f'<!-- paf-consensus: {{"role":"reviewer","model_family":"gemini","verdict":"approve","head_sha":"{b_sha}","round":1}} -->'
+                        }
+                    ],
+                    "files": [{"path": p} for p in touched],
+                    "statusCheckRollup": [{"name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return run_paf(
+            ["ship", "--repo", str(ho_repo), "--pr-fixture", str(fix), "--dry-run", *(extra_args or [])],
+            cwd=ho_repo,
+        )
+
+    r_ho_agents = ho_check_branch(
+        "l1-edit", lambda: (ho_repo / "AGENTS.md").write_text("l1 v2\n", encoding="utf-8"), ["AGENTS.md"]
+    )
+    r_ho_core_paused = ho_check_branch(
+        "l0-edit", lambda: (ho_repo / "CORE.md").write_text("l0 v2\n", encoding="utf-8"), ["CORE.md"]
+    )
+    r_ho_core_approved = ho_check_branch(
+        "l0-approved",
+        lambda: (ho_repo / "CORE.md").write_text("l0 v3\n", encoding="utf-8"),
+        ["CORE.md"],
+        ["--approved-governance"],
+    )
+    r_ho_strip = ho_check_branch(
+        "l0-strip",
+        lambda: (ho_repo / ".agent-verify.json").write_text(
+            json.dumps(
+                {"zone": "autonomous", "default_branch": "main", "allow_lint_only": True, "commands": {}}
+            ),
+            encoding="utf-8",
+        ),
+        [".agent-verify.json"],
+    )
+    if (
+        "PAUSED_FOR_GOVERNANCE_APPROVAL" in r_ho_agents.stdout
+        or "MERGE_READY" not in r_ho_agents.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_core_paused.stdout
+        or "MERGE_READY" not in r_ho_core_approved.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_strip.stdout
+    ):
+        print(
+            "FAIL human_only_files gate: "
+            f"agents={r_ho_agents.stdout.strip()!r} "
+            f"core_paused={r_ho_core_paused.stdout.strip()!r} "
+            f"core_approved={r_ho_core_approved.stdout.strip()!r} "
+            f"strip={r_ho_strip.stdout.strip()!r}"
+        )
+        failures += 1
+    else:
+        print("PASS human_only_files pauses L0 CORE.md and list-stripping edits even with consensus, while AGENTS.md merges")
+
     return 1 if failures else 0
 
 
