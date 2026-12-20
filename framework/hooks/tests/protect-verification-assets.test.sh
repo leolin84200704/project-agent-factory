@@ -119,4 +119,22 @@ else
   FAIL=1
 fi
 
+# 7. Fail-closed on malformed JSON or non-list `human_only_files` in `.agent-verify.json` (even without git HEAD).
+mkdir -p "$TMP_ROOT/malformed-repo"
+echo '# CORE' > "$TMP_ROOT/malformed-repo/CORE.md"
+echo '{invalid json' > "$TMP_ROOT/malformed-repo/.agent-verify.json"
+set +e
+run_hook "$TMP_ROOT/malformed-repo" "CORE.md" 0 >/dev/null 2>&1
+rc_bad_json=$?
+echo '{"version":1,"human_only_files":"CORE.md"}' > "$TMP_ROOT/malformed-repo/.agent-verify.json"
+run_hook "$TMP_ROOT/malformed-repo" "CORE.md" 0 >/dev/null 2>&1
+rc_bad_type=$?
+set -e
+if [[ "$rc_bad_json" -eq 2 && "$rc_bad_type" -eq 2 ]]; then
+  echo "PASS protect-verification-assets fails closed on malformed JSON and non-list human_only_files"
+else
+  echo "FAIL fail-closed config guard: bad_json=$rc_bad_json bad_type=$rc_bad_type (expected 2, 2)"
+  FAIL=1
+fi
+
 exit "$FAIL"

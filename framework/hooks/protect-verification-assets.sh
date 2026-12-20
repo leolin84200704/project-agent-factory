@@ -36,20 +36,23 @@ def find_root(start: Path) -> Path | None:
             return None
         cur = cur.parent
 
-def extract_human_only(raw_text: str) -> set[str]:
+def extract_human_only(raw_text: str) -> set[str] | None:
     try:
         data = json.loads(raw_text)
     except Exception:
-        return set()
+        return None
     if not isinstance(data, dict):
-        return set()
+        return None
     items = data.get("human_only_files")
-    if not isinstance(items, list):
+    if items is None:
         return set()
+    if not isinstance(items, list):
+        return None
     out: set[str] = set()
     for item in items:
-        if isinstance(item, str) and item.strip():
-            out.add(re.sub(r"^(?:\./)+", "", item.strip()))
+        if not isinstance(item, str) or not item.strip():
+            return None
+        out.add(re.sub(r"^(?:\./)+", "", item.strip()))
     return out
 
 for candidate in {target_abs, target_real}:
@@ -66,12 +69,17 @@ for candidate in {target_abs, target_real}:
             continue
 
     protected: set[str] = set()
+    malformed = False
     cfg_file = root / ".agent-verify.json"
     if cfg_file.is_file():
         try:
-            protected |= extract_human_only(cfg_file.read_text(encoding="utf-8"))
+            parsed_wt = extract_human_only(cfg_file.read_text(encoding="utf-8"))
         except OSError:
-            pass
+            parsed_wt = None
+        if parsed_wt is None:
+            malformed = True
+        else:
+            protected |= parsed_wt
     if (root / ".git").exists():
         env = {
             k: v
@@ -94,9 +102,13 @@ for candidate in {target_abs, target_real}:
             env=env,
         )
         if res.returncode == 0:
-            protected |= extract_human_only(res.stdout)
+            parsed_head = extract_human_only(res.stdout)
+            if parsed_head is None:
+                malformed = True
+            else:
+                protected |= parsed_head
 
-    if rel in protected:
+    if rel in protected or (malformed and rel != ".agent-verify.json"):
         sys.exit(0)
 
 sys.exit(1)

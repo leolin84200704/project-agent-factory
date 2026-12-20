@@ -260,6 +260,14 @@ def main() -> int:
         "must set `max_cjk_chars` and/or `max_en_words`",
     )
 
+    real_repo = CHECK.resolve().parent.parent.parent
+    real_code, real_out = run(real_repo)
+    if real_code != 0 or "file limit (CORE.md): 180 CJK chars, 6 English words" not in real_out or "OK" not in real_out:
+        failures.append(f"real repository bootstrap check: exit={real_code} out={real_out!r}")
+        print(f"  FAIL  real repository CORE.md + AGENTS.md budget check — {real_out.strip()}")
+    else:
+        print("  ok    real repository CORE.md (180 CJK chars, 6 English words) and AGENTS.md pass")
+
     if failures:
         print(f"\nFAILED {len(failures)} case(s):")
         for line in failures:
