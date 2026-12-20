@@ -183,6 +183,65 @@ class TestRuleHygiene(unittest.TestCase):
         self.assertEqual(r_tot.returncode, 1)
         self.assertIn("total markdown is", r_tot.stdout)
 
+    def test_rule_hygiene_enforcer_is_protected_as_verification_and_governance_asset(self) -> None:
+        factory = CHECK.parents[2]
+        hook = factory / "framework" / "hooks" / "protect-verification-assets.sh"
+        payload = json.dumps(
+            {
+                "session_id": "test-rule-hygiene-protect",
+                "cwd": str(factory),
+                "tool_input": {"file_path": str(CHECK)},
+            }
+        )
+        env = clean_env()
+        env["PAF_AUTONOMOUS"] = "1"
+        res = subprocess.run(
+            ["bash", str(hook)],
+            input=payload,
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("PAF_AUTONOMOUS=1", res.stderr)
+
+        import importlib.machinery
+        import importlib.util
+
+        paf_loader = importlib.machinery.SourceFileLoader("paf_cli_mod", str(factory / "bin" / "paf"))
+        paf_spec = importlib.util.spec_from_loader("paf_cli_mod", paf_loader)
+        assert paf_spec is not None and paf_spec.loader is not None
+        paf_mod = importlib.util.module_from_spec(paf_spec)
+        paf_spec.loader.exec_module(paf_mod)
+        self.assertIsNotNone(paf_mod.GOVERNANCE_FILE_RE.search("framework/checks/rule_hygiene.py"))
+
+        tfb_spec = importlib.util.spec_from_file_location(
+            "tfb_mod", factory / "framework" / "scripts" / "tests_fail_on_base.py"
+        )
+        assert tfb_spec is not None and tfb_spec.loader is not None
+        tfb_mod = importlib.util.module_from_spec(tfb_spec)
+        tfb_spec.loader.exec_module(tfb_mod)
+        self.assertIsNotNone(tfb_mod.GOVERNANCE_PATH_RE.search("framework/checks/rule_hygiene.py"))
+
+        mr_spec = importlib.util.spec_from_file_location(
+            "mr_mod", factory / "framework" / "scripts" / "model_router.py"
+        )
+        assert mr_spec is not None and mr_spec.loader is not None
+        mr_mod = importlib.util.module_from_spec(mr_spec)
+        sys.modules["mr_mod"] = mr_mod
+        mr_spec.loader.exec_module(mr_mod)
+        self.assertIsNotNone(mr_mod.COMPLEX_GOVERNANCE_PATH_RE.search("framework/checks/rule_hygiene.py"))
+
+        pw_spec = importlib.util.spec_from_file_location(
+            "pw_mod", factory / "framework" / "scripts" / "paf_watcher.py"
+        )
+        assert pw_spec is not None and pw_spec.loader is not None
+        pw_mod = importlib.util.module_from_spec(pw_spec)
+        sys.modules["pw_mod"] = pw_mod
+        pw_spec.loader.exec_module(pw_mod)
+        self.assertIsNotNone(pw_mod.FORBIDDEN_AUTO_EDIT_RE.search("framework/checks/rule_hygiene.py"))
+
 
 if __name__ == "__main__":
     unittest.main()

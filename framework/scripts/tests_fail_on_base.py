@@ -31,7 +31,7 @@ GOVERNANCE_PATH_RE = re.compile(
     r"run-regression\.py|dune_lint\.py|paf_watcher\.py|model_router\.py|pre-tool-guard\.py)$|"
     r"^bin/paf$|"
     r"(^|/)(\.claude/settings[^/]*\.json|\.gemini/settings[^/]*\.json|\.gemini/config/|"
-    r"framework/templates/|"
+    r"framework/templates/|framework/checks/|"
     r"\.github/(workflows|actions)/|"
     r"hooks/|githooks/|framework/githooks/|framework/hooks/|"
     r"DailyJob/|launchd/|skills/)",

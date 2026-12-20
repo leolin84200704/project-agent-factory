@@ -270,7 +270,7 @@ COMPLEX_GOVERNANCE_PATH_RE = re.compile(
     r"^bin/paf$|"
     r"(^|/)(\.claude/settings[^/]*\.json|\.gemini/settings[^/]*\.json|\.gemini/config/|"
     r"\.github/workflows/[^/]+\.ya?ml|"
-    r"hooks/|githooks/|framework/githooks/|framework/hooks/|"
+    r"hooks/|githooks/|framework/githooks/|framework/hooks/|framework/checks/|"
     r"DailyJob/|launchd/|skills/)",
 )
 

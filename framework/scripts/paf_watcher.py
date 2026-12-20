@@ -2397,6 +2397,7 @@ FORBIDDEN_AUTO_EDIT_RE = re.compile(
     r"|(?:.+/)?\.gemini/settings[^/]*\.json"
     r"|(?:framework/)?githooks/.*"
     r"|(?:framework/)?hooks/.*"
+    r"|(?:framework/)?checks/[^/]+\.py"
     r"|(?:.+/)?\.env(?:\..+)?"
     r"|.*\.(?:key|pem)"
     r")$"
