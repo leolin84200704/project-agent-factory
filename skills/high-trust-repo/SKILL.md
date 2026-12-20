@@ -5,7 +5,7 @@ description: Scaffold a brand-new personal repository or audit and slim an exist
 
 # High-Trust Repository Architecture & Slimdown Skill
 
-Use this skill when creating a new product repository from scratch, auditing repositories during `BOOTSTRAP.md`, or slimming and upgrading an existing repository into a High-Trust Environment.
+Use this skill when creating a new product repository from scratch, auditing repositories during new-agent onboarding (see `BOOTSTRAP.md`), or slimming and upgrading an existing repository into a High-Trust Environment.
 
 Before making structural changes, read `$FACTORY/framework/HIGH-TRUST-REPO.md` (probe `~/src/project-agent-factory` then `~/personal_project/project-agent-factory` for `$FACTORY`).
 

@@ -17,23 +17,27 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import stat
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 FACTORY_ROOT = Path(__file__).resolve().parent.parent.parent
 PRIVATE_REPO_NAME = "mind" + "-" + "state"
+MANAGED_HEADER = "# Global Agent Context (Managed by project-agent-factory/framework/harness/sync_harnesses.py)"
+NUMBERED_RULE_RE = re.compile(r"^\d+\.\s+\S")
 
 
 def extract_l0_rules(core_md: Path) -> list[str]:
     lines = [
         line.strip()
         for line in core_md.read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.strip().startswith("#")
+        if NUMBERED_RULE_RE.match(line.strip())
     ]
     if not lines:
-        raise ValueError(f"{core_md} contains no L0 rules")
+        raise ValueError(f"{core_md} contains no numbered L0 rules")
     return lines
 
 
@@ -143,6 +147,30 @@ def _ensure_claude_settings_hooks(settings: dict[str, Any], factory_root: Path, 
     return out
 
 
+def _atomic_write_text(dest: Path, content: str, *, executable: bool = False) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_symlink():
+        dest.unlink()
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{dest.name}.",
+        suffix=".tmp",
+        dir=str(dest.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        if executable:
+            tmp_path.chmod(0o755)
+        os.replace(tmp_path, dest)
+    except Exception:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def sync_harnesses(factory_root: Path, home_dir: Path, *, check_only: bool = False) -> tuple[bool, list[str]]:
     core_md = factory_root / "CORE.md"
     core_hook_src = factory_root / "framework" / "harness" / "block-core-l0-edits.sh"
@@ -150,6 +178,20 @@ def sync_harnesses(factory_root: Path, home_dir: Path, *, check_only: bool = Fal
     global_doc = render_global_bootstrap(factory_root, home_dir, l0_rules)
     agy_bridge_src = render_agy_session_bridge(factory_root)
     core_hook_bytes = core_hook_src.read_text(encoding="utf-8")
+
+    # Validate existing settings.json before modifying any target so malformed JSON
+    # never leaves the harness partially written.
+    claude_settings_path = home_dir / ".claude" / "settings.json"
+    existing_settings: dict[str, Any] = {}
+    if claude_settings_path.is_file():
+        try:
+            parsed = json.loads(claude_settings_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"Malformed JSON in {claude_settings_path}: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError(f"Expected JSON object in {claude_settings_path}")
+        existing_settings = parsed
+    desired_settings = _ensure_claude_settings_hooks(existing_settings, factory_root, home_dir)
 
     targets: list[tuple[Path, str, bool]] = [
         (home_dir / ".claude" / "CLAUDE.md", global_doc, False),
@@ -163,27 +205,33 @@ def sync_harnesses(factory_root: Path, home_dir: Path, *, check_only: bool = Fal
 
     drifts: list[str] = []
     for dest, expected, executable in targets:
-        current = dest.read_text(encoding="utf-8") if dest.is_file() else None
-        if current != expected:
+        is_link = dest.is_symlink()
+        current = None if is_link else (dest.read_text(encoding="utf-8") if dest.is_file() else None)
+        if is_link or current != expected:
             drifts.append(str(dest))
             if not check_only:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(expected, encoding="utf-8")
-        if executable and not check_only and dest.is_file():
+                # Preserve any non-empty hand-written markdown file before replacing it.
+                if (
+                    not is_link
+                    and current is not None
+                    and current.strip()
+                    and dest.suffix == ".md"
+                    and MANAGED_HEADER not in current
+                ):
+                    backup = dest.with_name(dest.name + ".bak")
+                    if not backup.exists():
+                        _atomic_write_text(backup, current, executable=False)
+                _atomic_write_text(dest, expected, executable=executable)
+        elif executable and not check_only and dest.is_file():
             dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-    claude_settings_path = home_dir / ".claude" / "settings.json"
-    existing_settings: dict[str, Any] = {}
-    if claude_settings_path.is_file():
-        existing_settings = json.loads(claude_settings_path.read_text(encoding="utf-8"))
-    desired_settings = _ensure_claude_settings_hooks(existing_settings, factory_root, home_dir)
     if desired_settings != existing_settings:
         drifts.append(str(claude_settings_path))
         if not check_only:
-            claude_settings_path.parent.mkdir(parents=True, exist_ok=True)
-            claude_settings_path.write_text(
+            _atomic_write_text(
+                claude_settings_path,
                 json.dumps(desired_settings, indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8",
+                executable=False,
             )
 
     return len(drifts) == 0, drifts
@@ -196,7 +244,11 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="verify targets match without writing")
     args = parser.parse_args()
 
-    clean, changed = sync_harnesses(args.factory_root.resolve(), args.home.resolve(), check_only=args.check)
+    try:
+        clean, changed = sync_harnesses(args.factory_root.resolve(), args.home.resolve(), check_only=args.check)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     if args.check:
         if clean:
             print("OK: dual-harness configs are in sync")

@@ -1,6 +1,6 @@
 # scripts — dream pipeline + 量測樣板
 
-這些是 **template copies**，不直接執行。初始化新 instance 時（見 `../../BOOTSTRAP.md`）複製到 instance 的 `scripts/` 後修改 `ADAPT PER INSTANCE` 標記的 config 區塊。
+這些是 **template copies**，不直接執行。新建 agent 骨架統一從 `personal-agent-factory` 建立（見 `../../BOOTSTRAP.md`）；需要為 instance 掛載 dream 或量測腳本時，將這裡的範本複製到 instance 的 `scripts/` 後修改 `ADAPT PER INSTANCE` 標記的 config 區塊。
 
 | 檔案 | 角色 | instance 要改什麼 |
 |---|---|---|

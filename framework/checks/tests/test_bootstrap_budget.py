@@ -262,19 +262,54 @@ def main() -> int:
         1,
         "must set `max_cjk_chars`, `max_en_words`, and/or `max_bytes`",
     )
+    max_bytes_contract = {
+        "version": 1,
+        "bootstrap": {
+            "ceiling_bytes": 5000,
+            "files": ["CORE.md", "profiles/personal.md"],
+            "file_limits": {"profiles/personal.md": {"max_bytes": 50}},
+        },
+    }
     case(
-        "per-file max_bytes passes at limit and fails when exceeded",
+        "per-file max_bytes at exact 50-byte limit passes",
+        max_bytes_contract,
+        {"CORE.md": 10, "profiles/personal.md": 50},
+        0,
+    )
+    case(
+        "per-file max_bytes over 50-byte limit fails",
+        max_bytes_contract,
+        {"CORE.md": 10, "profiles/personal.md": 51},
+        1,
+        "over the 50 ceiling",
+    )
+    case(
+        "per-file max_bytes combined with max_cjk_chars enforces both limits",
         {
             "version": 1,
             "bootstrap": {
                 "ceiling_bytes": 5000,
-                "files": ["CORE.md", "profiles/personal.md"],
-                "file_limits": {"profiles/personal.md": {"max_bytes": 50}},
+                "files": ["CORE.md"],
+                "file_limits": {"CORE.md": {"max_bytes": 50, "max_cjk_chars": 5}},
             },
         },
-        {"CORE.md": 10, "profiles/personal.md": 51},
+        {"CORE.md": cjk_char * 6},
         1,
-        "over the 50 ceiling",
+        "6 CJK chars, over the 5 ceiling",
+    )
+    case(
+        "boolean per-file max_bytes fails instead of acting as 1",
+        {
+            "version": 1,
+            "bootstrap": {
+                "ceiling_bytes": 5000,
+                "files": ["CORE.md"],
+                "file_limits": {"CORE.md": {"max_bytes": True}},
+            },
+        },
+        {"CORE.md": "ok"},
+        1,
+        "positive integer",
     )
 
     real_repo = CHECK.resolve().parent.parent.parent

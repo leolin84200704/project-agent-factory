@@ -87,10 +87,16 @@ def build_startup_plan(workspace: Path, factory_root: Path = FACTORY_ROOT) -> di
     }
 
 
+def _is_private_path(path: Path) -> bool:
+    return RESTRICTED_PRIVATE_REPO in {part.lower() for part in path.parts}
+
+
 def _collect_workspaces(payload: dict[str, Any]) -> list[Path]:
-    raw_candidates: list[str] = []
     cwd = payload.get("cwd")
-    if isinstance(cwd, str) and cwd.strip():
+    has_cwd = isinstance(cwd, str) and bool(cwd.strip())
+
+    raw_candidates: list[str] = []
+    if has_cwd:
         raw_candidates.append(cwd.strip())
     for wp in payload.get("workspacePaths") or []:
         if isinstance(wp, str) and wp.strip():
@@ -98,17 +104,20 @@ def _collect_workspaces(payload: dict[str, Any]) -> list[Path]:
     if not raw_candidates:
         raw_candidates.append(os.getcwd())
 
+    resolved_candidates = [Path(os.path.realpath(os.path.expanduser(cand))) for cand in raw_candidates]
+    if has_cwd:
+        anchor_in_private = _is_private_path(resolved_candidates[0])
+    else:
+        # Without an explicit cwd, fail closed: only treat the session as private when
+        # every declared workspace candidate is inside the private boundary.
+        anchor_in_private = all(_is_private_path(p) for p in resolved_candidates)
+
     seen: set[str] = set()
     workspaces: list[Path] = []
-    cwd_resolved = (
-        Path(os.path.realpath(os.path.expanduser(cwd.strip())))
-        if isinstance(cwd, str) and cwd.strip()
-        else Path(os.path.realpath(os.getcwd()))
-    )
-    cwd_in_private = RESTRICTED_PRIVATE_REPO in {part.lower() for part in cwd_resolved.parts}
-    for cand in raw_candidates:
-        resolved = Path(os.path.realpath(os.path.expanduser(cand)))
-        if not cwd_in_private and RESTRICTED_PRIVATE_REPO in {part.lower() for part in resolved.parts}:
+    for resolved in resolved_candidates:
+        # Bidirectional isolation: never emit non-private workspaces into a private
+        # session, and never emit private workspaces into a non-private session.
+        if _is_private_path(resolved) != anchor_in_private:
             continue
         if resolved.is_dir() and str(resolved) not in seen:
             seen.add(str(resolved))
