@@ -120,26 +120,60 @@ class TestDreamEngine(unittest.TestCase):
         self.assertIn("propose-lesson", data["prompt"])
         self.assertFalse((root / "logs").exists())
 
-        # Legacy `run-dream.sh --dry` delegates directly into `paf dream --dry-run`.
-        (root / "scripts").mkdir(exist_ok=True)
-        shim = root / "scripts" / "run-dream.sh"
-        shutil.copy2(RUN_DREAM_SH, shim)
-        r_shim = subprocess.run(["bash", str(shim), "--dry"], capture_output=True, text=True, check=False)
-        self.assertEqual(r_shim.returncode, 0, r_shim.stdout + r_shim.stderr)
-        self.assertIn("DRY_RUN_DREAM: instance=demo-c", r_shim.stdout)
-
-        # install-launchd.sh wires com.<instance>.dream plist directly to `bin/paf dream --dir`.
+        # Legacy `run-dream.sh --dry` delegates directly into `paf dream --dry-run` hermetically
+        # (using PAF_FACTORY_ROOT with an empty HOME so CI never falls back to ~/personal_project).
         fake_home = self.tmp / "fake-home"
         fake_bin = self.tmp / "fake-bin"
         fake_home.mkdir()
         fake_bin.mkdir()
+        hermetic_env = dict(os.environ)
+        hermetic_env["HOME"] = str(fake_home)
+        hermetic_env["PAF_FACTORY_ROOT"] = str(FACTORY_ROOT)
+        (root / "scripts").mkdir(exist_ok=True)
+        shim = root / "scripts" / "run-dream.sh"
+        shutil.copy2(RUN_DREAM_SH, shim)
+        r_shim = subprocess.run(
+            ["/bin/bash", str(shim), "--dry"],
+            env=hermetic_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(r_shim.returncode, 0, r_shim.stdout + r_shim.stderr)
+        self.assertIn("DRY_RUN_DREAM: instance=demo-c", r_shim.stdout)
+
+        # Zero-argument `/bin/bash run-dream.sh` (how legacy launchd plists invoke it) must not
+        # fail under macOS bash 3.2 `set -u` unbound-variable rules on empty "$@".
+        stub_factory = self.tmp / "stub-factory"
+        (stub_factory / "bin").mkdir(parents=True)
+        (stub_factory / "tools" / "dream").mkdir(parents=True)
+        (stub_factory / "tools" / "dream" / "dream_engine.py").write_text("# stub\n", encoding="utf-8")
+        write_executable(
+            stub_factory / "bin" / "paf",
+            "#!/usr/bin/env python3\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n",
+        )
+        zero_arg_env = dict(hermetic_env)
+        zero_arg_env["PAF_FACTORY_ROOT"] = str(stub_factory)
+        r_zero = subprocess.run(
+            ["/bin/bash", str(shim)],
+            env=zero_arg_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(r_zero.returncode, 0, r_zero.stdout + r_zero.stderr)
+        zero_argv = json.loads(r_zero.stdout)
+        self.assertEqual(zero_argv[:2], ["dream", "--dir"])
+        self.assertEqual(Path(zero_argv[2]).resolve(), root.resolve())
+
+        # install-launchd.sh wires com.<instance>.dream plist directly to `bin/paf dream --dir`
+        # and preserves com.<instance>.weekly pointing at scripts/weekly-routine.sh.
         write_executable(fake_bin / "launchctl", "#!/bin/bash\nexit 0\n")
-        env = dict(os.environ)
-        env["HOME"] = str(fake_home)
-        env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+        inst_env = dict(hermetic_env)
+        inst_env["PATH"] = f"{fake_bin}:{inst_env.get('PATH', '')}"
         r_inst = subprocess.run(
-            ["bash", str(INSTALL_LAUNCHD_SH), "--agent-dir", str(root)],
-            env=env,
+            ["/bin/bash", str(INSTALL_LAUNCHD_SH), "--agent-dir", str(root)],
+            env=inst_env,
             capture_output=True,
             text=True,
             check=False,
@@ -152,6 +186,20 @@ class TestDreamEngine(unittest.TestCase):
         self.assertEqual(Path(prog_args[1]).resolve(), PAF_BIN.resolve())
         self.assertEqual(prog_args[2:4], ["dream", "--dir"])
         self.assertEqual(Path(prog_args[4]).resolve(), root.resolve())
+        # Verify the exact python3 interpreter embedded in the plist actually executes `paf dream --dry-run`.
+        r_plist_exec = subprocess.run(
+            [*prog_args, "--dry-run"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(r_plist_exec.returncode, 0, r_plist_exec.stdout + r_plist_exec.stderr)
+        self.assertIn("DRY_RUN_DREAM: instance=demo-c", r_plist_exec.stdout)
+
+        weekly_plist = fake_home / "Library" / "LaunchAgents" / f"com.{root.name}.weekly.plist"
+        self.assertTrue(weekly_plist.is_file())
+        weekly_args = plistlib.loads(weekly_plist.read_bytes())["ProgramArguments"]
+        self.assertEqual(Path(weekly_args[0]).resolve(), (root / "scripts" / "weekly-routine.sh").resolve())
 
     def test_full_pipeline_json_envelope_prose_safety_post_hooks_and_throttle(self) -> None:
         reconcile_script = self.tmp / "reconcile.py"

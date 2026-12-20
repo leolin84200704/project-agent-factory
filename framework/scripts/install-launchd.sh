@@ -54,10 +54,16 @@ fi
 INSTANCE="$(basename "$AGENT_ROOT")"
 LAUNCH_DIR="$HOME/Library/LaunchAgents"
 FACTORY_ROOT=""
-for cand in \
-    "$(cd "$(dirname "$0")/../.." && pwd)" \
-    "$HOME/src/project-agent-factory" \
-    "$HOME/personal_project/project-agent-factory"; do
+CANDIDATES=()
+if [[ -n "${PAF_FACTORY_ROOT:-}" ]]; then
+    CANDIDATES+=("$PAF_FACTORY_ROOT")
+fi
+CANDIDATES+=(
+    "$(cd "$(dirname "$0")/../.." && pwd)"
+    "$HOME/src/project-agent-factory"
+    "$HOME/personal_project/project-agent-factory"
+)
+for cand in "${CANDIDATES[@]}"; do
     if [[ -f "$cand/bin/paf" && -f "$cand/tools/dream/dream_engine.py" ]]; then
         FACTORY_ROOT="$cand"
         break
@@ -66,6 +72,10 @@ done
 if [[ -z "$FACTORY_ROOT" ]]; then
     echo "error: project-agent-factory not found for paf dream installation" >&2
     exit 1
+fi
+PYTHON_BIN="$(command -v python3 || true)"
+if [[ -z "$PYTHON_BIN" ]]; then
+    PYTHON_BIN="/usr/bin/python3"
 fi
 mkdir -p "$LAUNCH_DIR" "$AGENT_ROOT/logs"
 
@@ -118,7 +128,7 @@ DREAM_HOUR="${DREAM_HOUR:-18}"
 DREAM_MINUTE="${DREAM_MINUTE:-30}"
 
 make_plist "com.$INSTANCE.dream" \
-"        <string>/usr/bin/python3</string>
+"        <string>$PYTHON_BIN</string>
         <string>$FACTORY_ROOT/bin/paf</string>
         <string>dream</string>
         <string>--dir</string>

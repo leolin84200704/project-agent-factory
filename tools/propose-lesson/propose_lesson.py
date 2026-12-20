@@ -44,12 +44,16 @@ KIND_TO_REPO = {
 SAFE_INSTANCE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
 ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+# Match ONLY terminal hook failure lines — never the bare "[pre-push]" progress prefix
+# printed before git contacts the remote, or post-hook transport failures would never queue.
 PRE_PUSH_FAILURE_MARKERS = (
-    "[pre-push]",
-    "verification failed",
-    "not pushing",
+    "verification failed -- not pushing",
     "pre-push hook declined",
+    "paf binary missing or not executable",
+    "prisma generate failed",
+    "build failed -- not pushing",
 )
+PAF_WATCHER_PATH = FACTORY_ROOT / "framework" / "scripts" / "paf_watcher.py"
 GIT_LOCAL_ENV_VARS = (
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -62,7 +66,11 @@ GIT_LOCAL_ENV_VARS = (
 
 
 class ValidationError(ValueError):
-    """Input, policy, collision, or pre-push verification error that must fail fast."""
+    """Input, policy, or collision error that must fail fast without retrying."""
+
+
+class PrePushVerificationError(RuntimeError):
+    """Push rejected by the local pre-push verification hook (retryable on outbox flush)."""
 
 
 class TransportError(RuntimeError):
@@ -207,33 +215,90 @@ def render_inbox_markdown(proposal: dict[str, Any]) -> str:
     )
 
 
+def _escape_html_comment_tokens(text: str) -> str:
+    return text.replace("<!--", "&lt;!--").replace("-->", "--&gt;")
+
+
+def _load_paf_watcher() -> Any | None:
+    if not PAF_WATCHER_PATH.is_file():
+        return None
+    import importlib.util
+
+    name = "paf_propose_watcher"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, PAF_WATCHER_PATH)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _repo_requires_hmac(factory_dir: Path) -> bool:
+    verify_cfg = factory_dir / ".agent-verify.json"
+    if not verify_cfg.is_file():
+        return False
+    try:
+        data = json.loads(verify_cfg.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    cons = data.get("consensus")
+    return isinstance(cons, dict) and bool(cons.get("require_hmac", False))
+
+
 def render_pr_body(
     proposal: dict[str, Any],
     inbox_rel: str,
     head_sha: str,
     *,
     author_family: str | None = None,
+    base_branch: str = "main",
+    factory_dir: Path | None = None,
+    key_file: Path | None = None,
 ) -> str:
+    safe_target = _escape_html_comment_tokens(str(proposal["target"]))
+    safe_source = _escape_html_comment_tokens(str(proposal["source"]))
     lines = [
         f"Automated lesson proposal filed via `paf propose-lesson` into `{inbox_rel}`.",
         "",
         f"- **Kind**: `{proposal['kind']}`",
         f"- **Instance**: `{proposal['instance']}`",
-        f"- **Target**: `{proposal['target']}`",
-        f"- **Source**: {proposal['source']}",
+        f"- **Target**: `{safe_target}`",
+        f"- **Source**: {safe_source}",
         f"- **Cases**: {proposal['cases']}",
         f"- **Provenance (untrusted external input)**: `{proposal['provenance_untrusted']}`",
     ]
     if author_family:
-        marker = {
+        marker: dict[str, Any] = {
             "v": 1,
             "role": "author",
             "model_family": author_family,
             "verdict": "open",
             "head_sha": head_sha,
             "round": 1,
+            "base_branch": base_branch,
         }
-        lines.extend(["", f"<!-- paf-consensus: {json.dumps(marker, separators=(',', ':'))} -->"])
+        require_hmac = _repo_requires_hmac(factory_dir) if factory_dir is not None else False
+        emit_marker = True
+        pw = _load_paf_watcher()
+        if pw is not None:
+            try:
+                secret = pw.load_consensus_secret(key_file)
+            except Exception:  # noqa: BLE001 - unreadable/shielded key degrades safely when optional
+                secret = None
+            if secret:
+                pw.sign_marker_in_place(marker, secret, key_file=key_file, require_hmac=True)
+            elif require_hmac:
+                # Never emit an unsigned consensus marker on a repo that enforces require_hmac.
+                emit_marker = False
+        elif require_hmac:
+            emit_marker = False
+        if emit_marker:
+            lines.extend(["", f"<!-- paf-consensus: {json.dumps(marker, separators=(',', ':'))} -->"])
     lines.append("")
     return "\n".join(lines)
 
@@ -260,6 +325,7 @@ def submit_in_ephemeral_worktree(
     *,
     today: dt.date,
     author_family: str | None = None,
+    key_file: Path | None = None,
     gh_bin: str = "gh",
     push_timeout_sec: int = DEFAULT_PUSH_TIMEOUT_SEC,
 ) -> dict[str, Any]:
@@ -339,11 +405,21 @@ def submit_in_ephemeral_worktree(
             combined_push = ((push_res.stdout or "") + "\n" + (push_res.stderr or "")).strip()
             lower_push = combined_push.lower()
             if any(marker in lower_push for marker in PRE_PUSH_FAILURE_MARKERS):
-                raise ValidationError(f"git push rejected by pre-push verification: {combined_push[-400:]}")
+                raise PrePushVerificationError(
+                    f"git push rejected by pre-push verification: {combined_push[-400:]}"
+                )
             raise TransportError(f"git push origin {branch} failed: {combined_push[-400:]}")
         remote_pushed = True
 
-        pr_body = render_pr_body(proposal, inbox_rel, head_sha, author_family=author_family)
+        pr_body = render_pr_body(
+            proposal,
+            inbox_rel,
+            head_sha,
+            author_family=author_family,
+            base_branch=default_branch,
+            factory_dir=factory_dir,
+            key_file=key_file,
+        )
         try:
             gh_proc = subprocess.run(
                 [
@@ -459,6 +535,7 @@ def flush_outbox(
     outbox_dir: Path,
     *,
     gh_bin: str = "gh",
+    key_file: Path | None = None,
     push_timeout_sec: int = DEFAULT_PUSH_TIMEOUT_SEC,
     as_json: bool = False,
 ) -> int:
@@ -497,6 +574,7 @@ def flush_outbox(
                 proposal,
                 today=item_date,
                 author_family=rec.get("author_family"),
+                key_file=key_file,
                 gh_bin=gh_bin,
                 push_timeout_sec=push_timeout_sec,
             )
@@ -505,7 +583,9 @@ def flush_outbox(
         except (ValueError, KeyError, TypeError, ValidationError) as exc:
             q_path = _quarantine_outbox_item(item_path, str(exc))
             quarantined.append({"file": item_path.name, "quarantined_to": str(q_path), "error": str(exc)})
-        except (OSError, TransportError) as exc:
+        except (OSError, PrePushVerificationError, TransportError) as exc:
+            # Keep pre-push verification failures (e.g. transiently red main) and transport
+            # failures in the outbox so a later flush retries them cleanly.
             failed.append({"file": item_path.name, "error": str(exc)})
 
     summary = {
@@ -541,6 +621,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--factory-dir", type=Path, default=None)
     parser.add_argument("--outbox-dir", type=Path, default=DEFAULT_OUTBOX_DIR)
     parser.add_argument("--author-family", choices=("claude", "gemini", "openai"), default=None)
+    parser.add_argument("--key-file", type=Path, default=None)
     parser.add_argument("--gh-bin", default="gh")
     parser.add_argument("--push-timeout-sec", type=int, default=DEFAULT_PUSH_TIMEOUT_SEC)
     parser.add_argument("--dry-run", action="store_true")
@@ -555,6 +636,7 @@ def main(argv: list[str] | None = None) -> int:
         return flush_outbox(
             args.outbox_dir,
             gh_bin=args.gh_bin,
+            key_file=args.key_file,
             push_timeout_sec=args.push_timeout_sec,
             as_json=args.as_json,
         )
@@ -620,6 +702,7 @@ def main(argv: list[str] | None = None) -> int:
             proposal,
             today=today,
             author_family=args.author_family,
+            key_file=args.key_file,
             gh_bin=args.gh_bin,
             push_timeout_sec=args.push_timeout_sec,
         )
@@ -628,7 +711,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"LESSON_PR_OPENED: {res['pr_url'] or res['branch']} ({res['inbox_file']})")
         return 0
-    except ValidationError as exc:
+    except (ValidationError, PrePushVerificationError) as exc:
         print(f"paf propose-lesson REFUSED: {exc}", file=sys.stderr)
         return 1
     except TransportError as exc:
