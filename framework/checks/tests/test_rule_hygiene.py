@@ -120,11 +120,24 @@ class TestRuleHygiene(unittest.TestCase):
             "- **Rule** - \u898bVP-19871.\n",
             "Plain prose referencing PR #123 incident.\n",
             "## Deprecated\n- Old item retired 2026-01-01.\n",
+            "## 2026-11-19 \u4e8b\u6545\u56de\u9867\n- ok\n",
         ):
             (repo / "RULES.md").write_text("## Core\n- ok\n" + bad_line, encoding="utf-8")
             r_inc = self._run(repo)
             self.assertEqual(r_inc.returncode, 1, f"expected reject for {bad_line!r}")
             self.assertIn("incident narrative or date marker", r_inc.stdout)
+
+        # Misconfigured non-int limit fails loudly instead of silently disabling guard.
+        bad_cfg = json.loads(json.dumps(base_contract))
+        bad_cfg["rule_hygiene"]["file_limits"]["RULES.md"]["max_bullet_chars"] = "80"
+        bad_cfg["rule_hygiene"]["file_limits"]["RULES.md"]["max_section_bytes"] = "200"
+        (repo / "RULES.md").write_text(good_rules, encoding="utf-8")
+        (repo / ".agent-verify.json").write_text(json.dumps(bad_cfg), encoding="utf-8")
+        r_cfg = self._run(repo)
+        self.assertEqual(r_cfg.returncode, 1)
+        self.assertIn("`max_bullet_chars` must be a positive integer", r_cfg.stdout)
+        self.assertIn("`max_section_bytes` must be a positive integer", r_cfg.stdout)
+        (repo / ".agent-verify.json").write_text(json.dumps(base_contract), encoding="utf-8")
 
         # Unclosed frontmatter fails closed loudly instead of skipping checks.
         (repo / "RULES.md").write_text("---\ntitle: broken\n- 2026-11-19\n", encoding="utf-8")

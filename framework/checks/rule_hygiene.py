@@ -138,7 +138,11 @@ def check_rule_hygiene(repo: Path) -> tuple[bool, list[str]]:
                         )
 
             max_bullet = spec.get("max_bullet_chars")
+            if max_bullet is not None and not _is_pos_int(max_bullet):
+                problems.append(f"{rel}: `max_bullet_chars` must be a positive integer")
             enforced_max = spec.get("enforced_by_max_chars")
+            if enforced_max is not None and not _is_pos_int(enforced_max):
+                problems.append(f"{rel}: `enforced_by_max_chars` must be a positive integer")
             forbid_stories = bool(spec.get("forbid_incident_narratives", False))
             in_frontmatter = False
             inspected_lines = 0
@@ -152,8 +156,6 @@ def check_rule_hygiene(repo: Path) -> tuple[bool, list[str]]:
                     if line.strip() == "---":
                         in_frontmatter = False
                     continue
-                if line.startswith("## "):
-                    continue
                 stripped = line.rstrip()
                 if stripped:
                     inspected_lines += 1
@@ -166,7 +168,7 @@ def check_rule_hygiene(repo: Path) -> tuple[bool, list[str]]:
                                 "is forbidden inside active rules (leave history in git/PRs)"
                             )
                             break
-                if not line.lstrip().startswith("- "):
+                if line.startswith("## ") or not line.lstrip().startswith("- "):
                     continue
                 bullet_count += 1
                 if _is_pos_int(max_bullet) and len(stripped) > max_bullet:
@@ -188,17 +190,20 @@ def check_rule_hygiene(repo: Path) -> tuple[bool, list[str]]:
                 problems.append(f"{rel}: guard inspected 0 content lines")
 
             max_sec_b = spec.get("max_section_bytes")
-            if isinstance(max_sec_b, int) and _is_pos_int(max_sec_b):
-                sections = re.split(r"(?m)(?=^## )", text)
-                for sec in sections:
-                    if not sec.startswith("## "):
-                        continue
-                    hdr = sec.splitlines()[0].strip()
-                    sec_bytes = len(sec.encode("utf-8"))
-                    if sec_bytes > max_sec_b:
-                        problems.append(
-                            f"{rel} ({hdr[:50]}): section size {sec_bytes:,} bytes exceeds {max_sec_b:,}"
-                        )
+            if max_sec_b is not None:
+                if not _is_pos_int(max_sec_b):
+                    problems.append(f"{rel}: `max_section_bytes` must be a positive integer")
+                else:
+                    sections = re.split(r"(?m)(?=^## )", text)
+                    for sec in sections:
+                        if not sec.startswith("## "):
+                            continue
+                        hdr = sec.splitlines()[0].strip()
+                        sec_bytes = len(sec.encode("utf-8"))
+                        if sec_bytes > max_sec_b:
+                            problems.append(
+                                f"{rel} ({hdr[:50]}): section size {sec_bytes:,} bytes exceeds {max_sec_b:,}"
+                            )
 
     return len(problems) == 0, problems
 

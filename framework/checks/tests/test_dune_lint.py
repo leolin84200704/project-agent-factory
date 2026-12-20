@@ -271,8 +271,13 @@ def main() -> int:
     else:
         print("PASS DUNE006 changed vs all comment_bloat_scope")
 
-    # 10. DUNE006 fail-closed on Python SyntaxError and missing base ref under default changed scope
-    syn_findings = run_case({"src/broken.py": "def broken(:\n    pass\n"})
+    # 10. DUNE006 fail-closed on Python SyntaxError (ast + tokenizer) and missing base ref under changed scope
+    syn_findings = run_case(
+        {
+            "src/broken.py": "def broken(:\n    pass\n",
+            "src/unterminated.py": 'x = "unterminated\n',
+        }
+    )
     no_base_root = pathlib.Path(tempfile.mkdtemp())
     no_base_git = [
         "git", "-C", str(no_base_root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
@@ -283,11 +288,49 @@ def main() -> int:
     subprocess.run(no_base_git + ["add", "legacy.py"], check=True)
     subprocess.run(no_base_git + ["commit", "-q", "-m", "init"], check=True)
     no_base_hits = sorted(f.rel_path for f in dl.lint_repo(no_base_root, tracked_only=True))
-    if [(f.code, f.rel_path) for f in syn_findings] != [("DUNE006", "src/broken.py")] or no_base_hits != ["legacy.py"]:
-        print(f"FAIL DUNE006 fail-closed: syn={syn_findings} no_base={no_base_hits}")
+    syn_codes = sorted((f.code, f.rel_path) for f in syn_findings)
+    if syn_codes != [("DUNE006", "src/broken.py"), ("DUNE006", "src/unterminated.py")] or no_base_hits != ["legacy.py"]:
+        print(f"FAIL DUNE006 fail-closed: syn={syn_codes} no_base={no_base_hits}")
         failures += 1
     else:
-        print("PASS DUNE006 fail-closed on SyntaxError and missing base ref")
+        print("PASS DUNE006 fail-closed on SyntaxError (ast + tokenizer) and missing base ref")
+
+    # 11. check_syntax_repo: verifies py/sh/js + extensionless shebang scripts, fails loudly on broken
+    #     scripts, missing node runtime, or 0 matched code files
+    syn_root = pathlib.Path(tempfile.mkdtemp())
+    (syn_root / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (syn_root / "bin").mkdir()
+    (syn_root / "bin" / "cli").write_text("#!/usr/bin/env python3\nprint('ok')\n", encoding="utf-8")
+    (syn_root / "bin" / "hook").write_text("#!/usr/bin/env bash\necho ok\n", encoding="utf-8")
+    (syn_root / "run.sh").write_text("#!/bin/bash\necho hi\n", encoding="utf-8")
+    (syn_root / "mod.js").write_text("const a = 1;\n", encoding="utf-8")
+    ok_s, counts_s, errs_s = dl.check_syntax_repo(syn_root, tracked_only=False)
+    if not ok_s or counts_s != {"py": 2, "sh": 2, "js": 1} or errs_s:
+        print(f"FAIL check_syntax_repo valid: ok={ok_s} counts={counts_s} errs={errs_s}")
+        failures += 1
+    else:
+        # Missing node on PATH must fail loudly rather than claiming js passed (isolated PATH with bash only).
+        import shutil
+        bash_only_bin = pathlib.Path(tempfile.mkdtemp())
+        real_bash = shutil.which("bash")
+        if real_bash:
+            (bash_only_bin / "bash").symlink_to(real_bash)
+        ok_no_node, counts_no_node, errs_no_node = dl.check_syntax_repo(
+            syn_root, tracked_only=False, env={"PATH": str(bash_only_bin)}
+        )
+        # Broken extensionless bash script must fail.
+        (syn_root / "bin" / "hook").write_text("#!/usr/bin/env bash\nif true; then\n", encoding="utf-8")
+        ok_bad_sh, _, errs_bad_sh = dl.check_syntax_repo(syn_root, tracked_only=False)
+        # Docs-only repo (0 code files) must fail loudly.
+        empty_root = pathlib.Path(tempfile.mkdtemp())
+        (empty_root / "README.md").write_text("# doc\n", encoding="utf-8")
+        ok_empty, _, errs_empty = dl.check_syntax_repo(empty_root, tracked_only=False)
+        node_check_ok = not ok_no_node and counts_no_node["js"] == 0 and any("node not found" in e for e in errs_no_node)
+        if not node_check_ok or ok_bad_sh or not any("bin/hook" in e for e in errs_bad_sh) or ok_empty or not any("0 code files" in e for e in errs_empty):
+            print(f"FAIL check_syntax_repo guards: no_node={(ok_no_node, counts_no_node, errs_no_node)} bad_sh={(ok_bad_sh, errs_bad_sh)} empty={(ok_empty, errs_empty)}")
+            failures += 1
+        else:
+            print("PASS check_syntax_repo (py/sh/js + extensionless shebang + missing node + 0-file guard)")
 
     return 1 if failures else 0
 

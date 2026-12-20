@@ -56,19 +56,17 @@
         "forbid_incident_narratives": true
       },
       "profiles/engineering.md": {
-        "max_bytes": 8000,
         "enforced_by_max_chars": 160,
         "forbid_incident_narratives": true
       },
       "profiles/personal.md": {
-        "max_bytes": 4000,
         "forbid_incident_narratives": true
       }
     }
   },
   "commands": {
     "lint": [
-      "python3 -c \"import shutil, subprocess; fs = subprocess.check_output(['git', 'ls-files'], text=True).splitlines(); py = [f for f in fs if f.endswith('.py') or f == 'bin/paf']; sh = [f for f in fs if f.endswith('.sh') or f in ('framework/githooks/pre-commit', 'framework/githooks/pre-push')]; js = [f for f in fs if f.endswith('.js')]; [compile(open(f, encoding='utf-8').read(), f, 'exec') for f in py]; [subprocess.run(['bash', '-n', f], check=True) for f in sh]; [subprocess.run(['node', '--check', f], check=True) for f in js if shutil.which('node')]; print(f'syntax OK: {len(py)} py, {len(sh)} sh, {len(js)} js')\"",
+      "python3 framework/checks/dune_lint.py --repo . --check-syntax",
       "python3 framework/checks/bootstrap_budget.py --repo .",
       "python3 framework/checks/rule_hygiene.py --repo .",
       "python3 framework/checks/validate_manifests.py --repo . --check-catalog"
@@ -100,7 +98,7 @@
       "bash framework/githooks/tests/githooks.test.sh"
     ],
     "post_merge_check": [
-      "python3 -c \"import shutil, subprocess; fs = subprocess.check_output(['git', 'ls-files'], text=True).splitlines(); py = [f for f in fs if f.endswith('.py') or f == 'bin/paf']; sh = [f for f in fs if f.endswith('.sh') or f in ('framework/githooks/pre-commit', 'framework/githooks/pre-push')]; js = [f for f in fs if f.endswith('.js')]; [compile(open(f, encoding='utf-8').read(), f, 'exec') for f in py]; [subprocess.run(['bash', '-n', f], check=True) for f in sh]; [subprocess.run(['node', '--check', f], check=True) for f in js if shutil.which('node')]; print(f'syntax OK: {len(py)} py, {len(sh)} sh, {len(js)} js')\"",
+      "python3 framework/checks/dune_lint.py --repo . --check-syntax",
       "python3 framework/checks/bootstrap_budget.py --repo .",
       "python3 framework/checks/rule_hygiene.py --repo .",
       "python3 framework/checks/validate_manifests.py --repo . --check-catalog",

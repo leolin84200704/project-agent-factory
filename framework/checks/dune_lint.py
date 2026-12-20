@@ -19,6 +19,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tokenize
@@ -380,7 +381,7 @@ def _check_comment_bloat(
                     s = lines[ln_no - 1].lstrip() if 0 < ln_no <= len(lines) else ""
                     if s.startswith("#") and not (ln_no == 1 and s.startswith("#!")):
                         comment_lines.add(ln_no)
-        except (tokenize.TokenError, IndentationError):
+        except (tokenize.TokenError, IndentationError, SyntaxError):
             for idx, ln in enumerate(lines, start=1):
                 s = ln.lstrip()
                 if s.startswith("#") and not (idx == 1 and s.startswith("#!")):
@@ -780,6 +781,73 @@ def lint_repo(repo_root: Path, changed_only: bool = False, tracked_only: bool = 
     return findings
 
 
+def check_syntax_repo(
+    repo_root: Path,
+    *,
+    tracked_only: bool = True,
+    env: dict[str, str] | None = None,
+) -> tuple[bool, dict[str, int], list[str]]:
+    """Verify syntax of every tracked Python, shell, JS, and extensionless shebang script."""
+    repo_root = repo_root.expanduser().resolve()
+    cfg = _load_lint_config(repo_root)
+    ignore_globs = cfg.get("ignore_globs") or []
+    run_env = _clean_git_env() if env is None else dict(env)
+    path_val = run_env.get("PATH", "")
+    counts = {"py": 0, "sh": 0, "js": 0}
+    errors: list[str] = []
+
+    for fpath in _iter_repo_files(repo_root, tracked_only=tracked_only):
+        rel_path = fpath.relative_to(repo_root).as_posix()
+        if _matches_any(rel_path, ignore_globs):
+            continue
+        try:
+            content = fpath.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        first_line = content.splitlines()[0] if content else ""
+        ext = _detect_effective_ext(fpath, first_line)
+        if ext == ".py":
+            counts["py"] += 1
+            try:
+                compile(content, rel_path, "exec")
+            except SyntaxError as exc:
+                errors.append(f"{rel_path}:{exc.lineno or 1}: python syntax error: {exc.msg}")
+        elif ext == ".sh":
+            counts["sh"] += 1
+            bash_bin = shutil.which("bash", path=path_val)
+            if not bash_bin:
+                errors.append(f"{rel_path}: bash not found on PATH for shell syntax check")
+                continue
+            proc = subprocess.run(
+                [bash_bin, "-n", str(fpath)],
+                capture_output=True,
+                text=True,
+                env=run_env,
+                check=False,
+            )
+            if proc.returncode != 0:
+                errors.append(f"{rel_path}: shell syntax error: {(proc.stderr or proc.stdout).strip()[:240]}")
+        elif ext == ".js":
+            node_bin = shutil.which("node", path=path_val)
+            if not node_bin:
+                errors.append(f"{rel_path}: node not found on PATH for JS syntax check")
+                continue
+            counts["js"] += 1
+            proc = subprocess.run(
+                [node_bin, "--check", str(fpath)],
+                capture_output=True,
+                text=True,
+                env=run_env,
+                check=False,
+            )
+            if proc.returncode != 0:
+                errors.append(f"{rel_path}: js syntax error: {(proc.stderr or proc.stdout).strip()[:240]}")
+
+    if sum(counts.values()) == 0 and not errors:
+        errors.append("syntax check matched 0 code files (misconfigured repo or glob)")
+    return len(errors) == 0, counts, errors
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -793,8 +861,23 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="only lint files modified or untracked relative to HEAD",
     )
+    parser.add_argument(
+        "--check-syntax",
+        action="store_true",
+        help="verify Python/shell/JS syntax across all tracked code and shebang scripts",
+    )
     parser.add_argument("--json", action="store_true", help="emit JSON output")
     args = parser.parse_args(argv)
+
+    if args.check_syntax:
+        ok, counts, errors = check_syntax_repo(args.repo, tracked_only=True)
+        if not ok:
+            for err in errors:
+                print(f"  [syntax] {err}")
+            print(f"\ndune_lint --check-syntax: {len(errors)} error(s) found.")
+            return 1
+        print(f"syntax OK: {counts['py']} py, {counts['sh']} sh, {counts['js']} js")
+        return 0
 
     findings = lint_repo(args.repo, changed_only=args.changed_only)
     if args.json:
