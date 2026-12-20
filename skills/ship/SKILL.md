@@ -1,6 +1,7 @@
 ---
 name: ship
-description: Ship a verified feature branch through Cross-Model PR Consensus and Two-Zone High-Trust merge, teardown, and post-merge verification.
+description: >-
+  Ship a verified feature branch through Cross-Model PR Consensus and the Two-Zone High-Trust loop (`paf ship` / `paf post-consensus` / `paf merge-consensus`): open PR, converge to heterogeneous model consensus, auto-merge with `--match-head-commit` upon consensus + green CI, verify post-merge health, and auto-revert on regression.
 version: 2.0.0
 owner: project-agent-factory
 trigger: shipping a verified feature branch via paf ship --consensus

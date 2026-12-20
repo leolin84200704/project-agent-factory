@@ -20,7 +20,7 @@
 
 同一個功能的入口、路由控制器、領域邏輯、資料結構定義與單元測試集中在同一個目錄下。檔案名稱與類別或模組名稱維持一對一對應，讓代理程式不必跨整個倉庫搜尋就能定位影響範圍。可部署服務之間禁止直接匯入彼此的原始碼目錄，跨服務共用程式碼只能放在單一且邊界明確的共用套件中。
 
-針對 Agent 的工具與技能倉庫，採用相同的自描述單元標準。每個可執行工具獨立為 `tools/<name>/`，內含一份機器驗證的 `manifest.yaml`（必填 `name`、`description`、`version`、`owner`、`trigger`、`entrypoint`、`tests`、`inputs`、`outputs`、`used_by`、`reversibility` 與 `limitations`），且目錄名必須與 `name` 一致；每個技能保留原生探索檔 `skills/<name>/SKILL.md`，在頂端 YAML frontmatter 宣告同一套契約欄位。所有工具與技能清單由 `framework/checks/validate_manifests.py` 在 CI 強制驗證並自動生成 `framework/_catalog.md`，禁止手寫維護目錄。
+針對 Agent 的工具與技能倉庫，採用相同的自描述單元標準。每個登錄的核心工具獨立為 `tools/<name>/`，內含一份機器驗證的 `manifest.yaml`（必填 `name`、`description`、`version`、`owner`、`trigger`、`entrypoint`、`tests`、`inputs`、`outputs`、`used_by`、`reversibility` 與 `limitations`），且目錄名必須與 `name` 一致；每個技能保留原生探索檔 `skills/<name>/SKILL.md`，在頂端 YAML frontmatter 宣告同一套契約欄位，並保留完整觸發詞在 `description`（上限 1,024 字元，工具上限 360 字元）供 Claude Code 與 Antigravity 自動路由。登錄的核心工具與全部技能清單由 `framework/checks/validate_manifests.py` 在 CI 強制驗證並自動生成 `framework/_catalog.md`，禁止手寫維護目錄。
 
 ### 2. 名稱如實反映底層技術的極薄共用基礎層與標準範本
 

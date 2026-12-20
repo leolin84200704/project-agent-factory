@@ -1968,6 +1968,32 @@ sys.exit(1)
     else:
         print("PASS human_only_files pauses L0 CORE.md and list-stripping edits even with consensus, while AGENTS.md merges")
 
+    # 15. Top-level tools/ manifests are classified as governance while nested src/tools/ paths are not
+    import importlib.machinery
+    import importlib.util
+
+    paf_loader = importlib.machinery.SourceFileLoader("paf_cli_mod", str(PAF_BIN))
+    paf_spec = importlib.util.spec_from_loader("paf_cli_mod", paf_loader)
+    assert paf_spec is not None
+    paf_mod = importlib.util.module_from_spec(paf_spec)
+    paf_loader.exec_module(paf_mod)
+
+    gov_hit = paf_mod._governance_files_touched(
+        repo,
+        {"files": [{"path": "tools/demo/manifest.yaml"}], "changedFiles": 1},
+        "main",
+    )
+    gov_miss = paf_mod._governance_files_touched(
+        repo,
+        {"files": [{"path": "src/tools/helper.py"}], "changedFiles": 1},
+        "main",
+    )
+    if gov_hit != ["tools/demo/manifest.yaml"] or gov_miss != []:
+        print(f"FAIL tools/ governance classification: hit={gov_hit!r} miss={gov_miss!r}")
+        failures += 1
+    else:
+        print("PASS top-level tools/ paths match governance gate while nested src/tools/ do not")
+
     return 1 if failures else 0
 
 

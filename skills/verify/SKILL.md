@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Execute the declarative .agent-verify.json High-Trust verification contract via paf verify and record a SHA-pinned Blind Adversarial Review receipt.
+description: Execute the declarative `.agent-verify.json` High-Trust verification contract (`paf verify`) and record a SHA-pinned Blind Adversarial Review receipt (`paf record-review`).
 version: 1.1.0
 owner: project-agent-factory
 trigger: verifying changes before opening or updating a pull request

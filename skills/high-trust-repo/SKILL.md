@@ -1,6 +1,6 @@
 ---
 name: high-trust-repo
-description: Scaffold a brand-new personal repository or audit and slim an existing repository into a High-Trust Environment with deterministic guardrails and boot smoke tests.
+description: Scaffold a brand-new personal repository or audit and slim an existing repository into a High-Trust Environment using the 6 structural criteria, machine-validated FEATURE_MAP.md, layered CI guardrails, initialized boot smoke tests, and dual-model PR consensus.
 version: 1.1.0
 owner: project-agent-factory
 trigger: creating a new product repository or slimming an existing repo to High-Trust standards

@@ -32,46 +32,49 @@ def clean_env() -> dict[str, str]:
     return env
 
 
-def valid_tool_manifest(name: str = "demo-tool") -> str:
-    return (
-        f"name: {name}\n"
-        "description: Demo tool description.\n"
-        "version: 1.0.0\n"
-        "owner: project-agent-factory\n"
-        "trigger: manual CLI run\n"
-        f"entrypoint: tools/{name}/run.py\n"
-        "tests:\n"
-        f"  - tools/{name}/test_run.py\n"
-        "inputs:\n"
-        "  - sample input\n"
-        "outputs:\n"
-        "  - sample output\n"
-        "used_by:\n"
-        "  - paf verify\n"
-        "reversibility: reversible\n"
-        "limitations: Demo only.\n"
-    )
+def tool_fields(name: str = "demo-tool") -> list[tuple[str, str]]:
+    return [
+        ("name", f"name: {name}"),
+        ("description", "description: Demo tool description."),
+        ("version", "version: 1.0.0"),
+        ("owner", "owner: project-agent-factory"),
+        ("trigger", "trigger: manual CLI run"),
+        ("entrypoint", f"entrypoint: tools/{name}/run.py"),
+        ("tests", f"tests:\n  - tools/{name}/test_run.py"),
+        ("inputs", "inputs:\n  - sample input"),
+        ("outputs", "outputs:\n  - sample output"),
+        ("used_by", "used_by:\n  - paf verify"),
+        ("reversibility", "reversibility: reversible"),
+        ("limitations", "limitations: Demo only."),
+    ]
 
 
-def valid_skill_md(name: str = "demo-skill") -> str:
-    return (
-        "---\n"
-        f"name: {name}\n"
-        "description: Demo skill description.\n"
-        "version: 1.0.0\n"
-        "owner: project-agent-factory\n"
-        "trigger: manual skill call\n"
-        "inputs:\n"
-        "  - task prompt\n"
-        "outputs:\n"
-        "  - structured result\n"
-        "used_by:\n"
-        "  - engineering agents\n"
-        "reversibility: reversible\n"
-        "limitations: Advisory skill only.\n"
-        "---\n\n"
-        "# Demo Skill\n"
-    )
+def skill_fields(name: str = "demo-skill", description: str = "Demo skill description.") -> list[tuple[str, str]]:
+    return [
+        ("name", f"name: {name}"),
+        ("description", f"description: {description}"),
+        ("version", "version: 1.0.0"),
+        ("owner", "owner: project-agent-factory"),
+        ("trigger", "trigger: manual skill call"),
+        ("inputs", "inputs:\n  - task prompt"),
+        ("outputs", "outputs:\n  - structured result"),
+        ("used_by", "used_by:\n  - engineering agents"),
+        ("reversibility", "reversibility: reversible"),
+        ("limitations", "limitations: Advisory skill only."),
+    ]
+
+
+def render_tool_manifest(name: str = "demo-tool", drop: str | None = None) -> str:
+    return "\n".join(line for key, line in tool_fields(name) if key != drop) + "\n"
+
+
+def render_skill_md(
+    name: str = "demo-skill",
+    drop: str | None = None,
+    description: str = "Demo skill description.",
+) -> str:
+    body = "\n".join(line for key, line in skill_fields(name, description=description) if key != drop)
+    return f"---\n{body}\n---\n\n# Demo Skill\n"
 
 
 class TestValidateManifests(unittest.TestCase):
@@ -81,17 +84,20 @@ class TestValidateManifests(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _init_sample_repo(self) -> Path:
+    def _init_sample_repo(self, *, stage_files: bool = True) -> Path:
         repo = self.tmp / "repo"
+        if repo.exists():
+            shutil.rmtree(repo)
         (repo / "tools" / "demo-tool").mkdir(parents=True)
         (repo / "skills" / "demo-skill").mkdir(parents=True)
-        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(valid_tool_manifest(), encoding="utf-8")
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(render_tool_manifest(), encoding="utf-8")
         (repo / "tools" / "demo-tool" / "run.py").write_text("print('ok')\n", encoding="utf-8")
         (repo / "tools" / "demo-tool" / "test_run.py").write_text("assert True\n", encoding="utf-8")
-        (repo / "skills" / "demo-skill" / "SKILL.md").write_text(valid_skill_md(), encoding="utf-8")
+        (repo / "skills" / "demo-skill" / "SKILL.md").write_text(render_skill_md(), encoding="utf-8")
         env = clean_env()
         subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
-        subprocess.run(["git", "add", "-A"], cwd=repo, env=env, check=True)
+        if stage_files:
+            subprocess.run(["git", "add", "-A"], cwd=repo, env=env, check=True)
         return repo
 
     def _run(self, repo: Path, *extra: str) -> subprocess.CompletedProcess[str]:
@@ -102,28 +108,135 @@ class TestValidateManifests(unittest.TestCase):
             env=clean_env(),
         )
 
-    def test_valid_repo_write_and_check_catalog(self) -> None:
+    def test_valid_repo_write_and_exact_catalog_content(self) -> None:
         repo = self._init_sample_repo()
         # Missing catalog fails --check-catalog.
         r_miss = self._run(repo, "--check-catalog")
         self.assertEqual(r_miss.returncode, 1)
         self.assertIn("_catalog.md is missing", r_miss.stdout)
 
-        # --write-catalog generates catalog and --check-catalog then passes.
+        # --write-catalog generates exact expected table rows from manifest fields.
         r_write = self._run(repo, "--write-catalog")
         self.assertEqual(r_write.returncode, 0, r_write.stdout + r_write.stderr)
+        catalog_text = (repo / "framework" / "_catalog.md").read_text(encoding="utf-8")
+        expected_tool_row = (
+            "| `demo-tool` | `1.0.0` | `reversible` | `tools/demo-tool/run.py` "
+            "| manual CLI run | paf verify |"
+        )
+        expected_skill_row = (
+            "| `demo-skill` | `1.0.0` | `reversible` | `skills/demo-skill/SKILL.md` "
+            "| manual skill call | engineering agents |"
+        )
+        self.assertIn(
+            "| Name | Version | Reversibility | Entrypoint | Trigger | Used By |",
+            catalog_text,
+        )
+        self.assertIn(expected_tool_row, catalog_text)
+        self.assertIn(
+            "| Name | Version | Reversibility | Doc | Trigger | Used By |",
+            catalog_text,
+        )
+        self.assertIn(expected_skill_row, catalog_text)
+
         r_ok = self._run(repo, "--check-catalog")
         self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
 
-        # Manual drift in catalog is caught.
-        (repo / "framework" / "_catalog.md").write_text("# stale\n", encoding="utf-8")
+        # Single-cell drift in catalog is caught.
+        drifted = catalog_text.replace("manual CLI run", "wrong trigger")
+        (repo / "framework" / "_catalog.md").write_text(drifted, encoding="utf-8")
         r_drift = self._run(repo, "--check-catalog")
         self.assertEqual(r_drift.returncode, 1)
         self.assertIn("out of sync", r_drift.stdout)
 
+        # Passing both --write-catalog and --check-catalog is rejected cleanly.
+        r_both = self._run(repo, "--write-catalog", "--check-catalog")
+        self.assertNotEqual(r_both.returncode, 0)
+
+    def test_dropping_each_required_tool_field_fails(self) -> None:
+        required_tool_fields = [key for key, _ in tool_fields()]
+        for field in required_tool_fields:
+            with self.subTest(missing_tool_field=field):
+                repo = self._init_sample_repo()
+                (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(
+                    render_tool_manifest(drop=field), encoding="utf-8"
+                )
+                res = self._run(repo)
+                self.assertEqual(res.returncode, 1, f"expected failure when dropping tool field {field}")
+                self.assertIn(f"'{field}'", res.stdout)
+
+    def test_dropping_each_required_skill_field_fails(self) -> None:
+        required_skill_fields = [key for key, _ in skill_fields()]
+        for field in required_skill_fields:
+            with self.subTest(missing_skill_field=field):
+                repo = self._init_sample_repo()
+                (repo / "skills" / "demo-skill" / "SKILL.md").write_text(
+                    render_skill_md(drop=field), encoding="utf-8"
+                )
+                res = self._run(repo)
+                self.assertEqual(res.returncode, 1, f"expected failure when dropping skill field {field}")
+                self.assertIn(f"'{field}'", res.stdout)
+
+    def test_description_limits_semver_missing_files_and_fences(self) -> None:
+        repo = self._init_sample_repo()
+
+        # Tool description > 360 chars fails.
+        long_tool = render_tool_manifest().replace(
+            "description: Demo tool description.",
+            "description: " + ("x" * 361),
+        )
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(long_tool, encoding="utf-8")
+        r_tool_len = self._run(repo)
+        self.assertEqual(r_tool_len.returncode, 1)
+        self.assertIn("exceeds 360 chars", r_tool_len.stdout)
+
+        # Skill description preserves rich trigger phrases up to 1024 chars, fails at 1025.
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(render_tool_manifest(), encoding="utf-8")
+        (repo / "skills" / "demo-skill" / "SKILL.md").write_text(
+            render_skill_md(description="a" * 600), encoding="utf-8"
+        )
+        r_skill_ok = self._run(repo)
+        self.assertEqual(r_skill_ok.returncode, 0, r_skill_ok.stdout)
+
+        (repo / "skills" / "demo-skill" / "SKILL.md").write_text(
+            render_skill_md(description="a" * 1025), encoding="utf-8"
+        )
+        r_skill_len = self._run(repo)
+        self.assertEqual(r_skill_len.returncode, 1)
+        self.assertIn("exceeds 1024 chars", r_skill_len.stdout)
+
+        # Malformed semver fails.
+        (repo / "skills" / "demo-skill" / "SKILL.md").write_text(render_skill_md(), encoding="utf-8")
+        bad_ver = render_tool_manifest().replace("version: 1.0.0", "version: v1")
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(bad_ver, encoding="utf-8")
+        r_ver = self._run(repo)
+        self.assertEqual(r_ver.returncode, 1)
+        self.assertIn("must match X.Y or X.Y.Z", r_ver.stdout)
+
+        # Missing manifest.yaml inside a tools/<name>/ directory fails.
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(render_tool_manifest(), encoding="utf-8")
+        (repo / "tools" / "orphan-tool").mkdir()
+        r_orphan = self._run(repo)
+        self.assertEqual(r_orphan.returncode, 1)
+        self.assertIn("tools/orphan-tool: missing manifest.yaml", r_orphan.stdout)
+        shutil.rmtree(repo / "tools" / "orphan-tool")
+
+        # SKILL.md without line-1 '---' fence fails.
+        (repo / "skills" / "demo-skill" / "SKILL.md").write_text("# Heading first\n---\nname: demo-skill\n---\n", encoding="utf-8")
+        r_fence = self._run(repo)
+        self.assertEqual(r_fence.returncode, 1)
+        self.assertIn("line 1", r_fence.stdout)
+
+        # Non-UTF-8 manifest bytes report a clean [manifest] error instead of a traceback.
+        (repo / "skills" / "demo-skill" / "SKILL.md").write_text(render_skill_md(), encoding="utf-8")
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_bytes(b"\xff\xfeinvalid")
+        r_bin = self._run(repo)
+        self.assertEqual(r_bin.returncode, 1)
+        self.assertIn("[manifest] tools/demo-tool/manifest.yaml:", r_bin.stdout)
+        self.assertNotIn("Traceback", r_bin.stderr)
+
     def test_rejects_broken_indented_scalar_and_duplicate_keys(self) -> None:
         repo = self._init_sample_repo()
-        broken = valid_tool_manifest().replace(
+        broken = render_tool_manifest().replace(
             "limitations: Demo only.\n",
             "limitations: Demo only.\n  nested_key: illegal\n",
         )
@@ -132,7 +245,7 @@ class TestValidateManifests(unittest.TestCase):
         self.assertEqual(r_bad.returncode, 1)
         self.assertIn("unexpected indented content after scalar value", r_bad.stdout)
 
-        dup = valid_tool_manifest() + "version: 2.0.0\n"
+        dup = render_tool_manifest() + "version: 2.0.0\n"
         (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(dup, encoding="utf-8")
         r_dup = self._run(repo)
         self.assertEqual(r_dup.returncode, 1)
@@ -140,32 +253,41 @@ class TestValidateManifests(unittest.TestCase):
 
     def test_rejects_bad_enum_name_mismatch_and_untracked_entrypoint(self) -> None:
         repo = self._init_sample_repo()
-        bad_rev = valid_tool_manifest().replace("reversibility: reversible", "reversibility: yolo")
+        bad_rev = render_tool_manifest().replace("reversibility: reversible", "reversibility: yolo")
         (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(bad_rev, encoding="utf-8")
         r_rev = self._run(repo)
         self.assertEqual(r_rev.returncode, 1)
         self.assertIn("reversibility 'yolo'", r_rev.stdout)
 
-        bad_name = valid_skill_md("wrong-name")
-        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(valid_tool_manifest(), encoding="utf-8")
+        bad_name = render_skill_md("wrong-name")
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(render_tool_manifest(), encoding="utf-8")
         (repo / "skills" / "demo-skill" / "SKILL.md").write_text(bad_name, encoding="utf-8")
         r_name = self._run(repo)
         self.assertEqual(r_name.returncode, 1)
         self.assertIn("must match directory name", r_name.stdout)
 
-        # Untracked entrypoint fails git-tracked check.
-        (repo / "skills" / "demo-skill" / "SKILL.md").write_text(valid_skill_md(), encoding="utf-8")
+        # Untracked entrypoint fails git-tracked check even when index is populated.
+        (repo / "skills" / "demo-skill" / "SKILL.md").write_text(render_skill_md(), encoding="utf-8")
         (repo / "tools" / "demo-tool" / "untracked.py").write_text("print(1)\n", encoding="utf-8")
-        bad_ep = valid_tool_manifest().replace("tools/demo-tool/run.py", "tools/demo-tool/untracked.py")
+        bad_ep = render_tool_manifest().replace("tools/demo-tool/run.py", "tools/demo-tool/untracked.py")
         (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(bad_ep, encoding="utf-8")
         r_ep = self._run(repo)
         self.assertEqual(r_ep.returncode, 1)
         self.assertIn("not git-tracked", r_ep.stdout)
 
-    def test_real_factory_repository_passes(self) -> None:
+        # Empty git index (pre-`git add`) must NOT silently bypass git-tracked enforcement.
+        untracked_repo = self._init_sample_repo(stage_files=False)
+        r_empty_idx = self._run(untracked_repo)
+        self.assertEqual(r_empty_idx.returncode, 1)
+        self.assertIn("not git-tracked", r_empty_idx.stdout)
+
+    def test_real_factory_repository_passes_and_preserves_catalog_entries(self) -> None:
         r_real = self._run(FACTORY_ROOT, "--check-catalog")
         self.assertEqual(r_real.returncode, 0, r_real.stdout + r_real.stderr)
         self.assertIn("OK", r_real.stdout)
+        catalog_text = (FACTORY_ROOT / "framework" / "_catalog.md").read_text(encoding="utf-8")
+        self.assertIn("| `manifest-validator` | `1.0.0` | `reversible` | `framework/checks/validate_manifests.py` |", catalog_text)
+        self.assertIn("| `ticket-requirements-clarify` | `1.0.0` | `reversible` | `skills/ticket-requirements-clarify/SKILL.md` |", catalog_text)
 
 
 if __name__ == "__main__":
