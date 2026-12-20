@@ -1,15 +1,5 @@
 #!/bin/bash
-# Weekly self-improvement routine. Idempotent. Designed for Sunday launchd.
-# Sequence:
-#   1. Refresh derived LTM files (failure index, rules constitution)
-#   2. Sweep STM frontmatter for missing urgency tags
-#   3. Recompute scores + rebuild indexes
-#   4. Capture eval snapshot
-#   5. Capture retrieval test snapshot
-#   6. Compare with the previous week's snapshot, write logs/weekly-YYYY-MM-DD.md
-#
-# Each sub-step is wrapped so one failure doesn't abort the rest.
-# Run manually with: bash scripts/weekly-routine.sh
+# Weekly self-improvement routine: extract failures/rules, sweep urgency, score, eval, retrieval diff.
 set -uo pipefail
 
 AGENT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"

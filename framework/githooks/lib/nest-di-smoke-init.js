@@ -1,32 +1,5 @@
 #!/usr/bin/env node
-// Provision the per-machine dummy environment the Nest DI smoke boots with.
-//
-//   node nest-di-smoke-init.js <repo-root> [--force] [--print]
-//
-// Writes  ${XDG_CONFIG_HOME:-~/.config}/nest-di-smoke/<origin-repo-name>.env
-// — one file per repo per machine, shared by every clone and worktree of that
-// repo, and deliberately outside every product repo.
-//
-// Why this exists. The smoke runs the compiled app for a few seconds to learn
-// whether its dependency graph resolves. Apps whose modules read config at load
-// time die before the injector runs unless something supplies keys, and the
-// something used to be "whatever .env the checkout happened to carry" — which
-// made the verdict depend on the directory rather than the commit, and booted
-// the service against live infrastructure. The gate now refuses those files, so
-// the keys have to come from here.
-//
-// What is copied and what is not. KEY NAMES are copied verbatim: the app asks
-// for them by name, and a name is not a secret. VALUES are never copied. Each
-// value is replaced by one synthesised from its SHAPE, because shape is what a
-// loader validates:
-//   scheme://user:pass@host:port/db  ->  scheme://di:smoke@127.0.0.1:port/di_smoke
-//   host:port                        ->  127.0.0.1:port
-//   12345 / true / false             ->  kept (ports, timeouts, feature flags)
-//   short switch-like token          ->  kept, unless the key names a secret
-//   anything else                    ->  di-smoke
-// So a URL still parses, a port is still a port, a branch on
-// platform_type == 'cloud' still takes the branch it takes in production — and
-// every host points at loopback, so a booting app cannot reach anything real.
+// Synthesize per-machine dummy env (`~/.config/nest-di-smoke/<repo>.env`) from key names + value shapes (never copies secrets/hosts).
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -74,16 +47,9 @@ function synth(key, raw) {
   }
   const hostPort = /^([A-Za-z0-9_.-]+):(\d+)$/.exec(val);
   if (hostPort) { counts.shaped++; return `127.0.0.1:${hostPort[2]}`; }
-  // A bare host — an IP or a dotted name — is an internal address even without a
-  // port, and the "short token" rule below would otherwise copy it verbatim.
-  // (Caught 2026-09-24 by the leak check on the first generated file: three
-  // internal IPs had been copied straight through.) Dotted digit runs that are
-  // not an IPv4 address are version strings and stay.
+  // Treat bare IPs and dotted hostnames (excluding version strings) as internal hosts.
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(val)) { counts.shaped++; return '127.0.0.1'; }
   if (/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(val) && !/^\d+(\.\d+)+$/.test(val)) { counts.shaped++; return '127.0.0.1'; }
-  // Switch-like values drive real branches (platform type, environment name), so
-  // they are kept — but only in a shape that cannot be a host or a credential:
-  // letters first, then letters/digits/underscore, nothing dotted or dashed.
   if (!secretish(key) && /^[A-Za-z][A-Za-z0-9_]{0,15}$/.test(val)) { counts.kept++; return val; }
   counts.replaced++;
   return 'di-smoke';

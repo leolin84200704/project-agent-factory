@@ -1,32 +1,5 @@
 #!/usr/bin/env python3
-"""
-External-style retrieval quality test (framework version — standalone, stdlib only).
-
-Ground truth: each STM file's `summary:` frontmatter line is treated as a
-query that should retrieve the STM file itself (top-1).
-
-Retrievers tested:
-  1. grep_body    — ranked term-count match over full markdown bodies
-  2. summary_only — same match over frontmatter summaries only (what the
-                    _index.md routing tables expose; measures whether the
-                    index alone is enough to route)
-
-Metrics per retriever: hit@1, hit@3, hit@5, mean reciprocal rank (MRR),
-zero-recall %, avg latency.
-
-Why STM-as-query: simple, intrinsic, no external annotation. Bias caveat —
-summary lines often share lexical tokens with the body, which favors
-grep-class retrievers. Compensated by stripping the ticket id / prefix
-from the query before retrieval.
-
-ADAPT PER INSTANCE: extend TICKET_PREFIX_RE with your ticket-system prefixes
-and STOPWORDS with your domain's noise terms.
-
-Usage:
-  python3 scripts/test-retrieval.py                 # run all retrievers
-  python3 scripts/test-retrieval.py --label r1      # also save JSON snapshot
-  python3 scripts/test-retrieval.py --diff baseline # compare with prior snapshot
-"""
+"""Intrinsic STM retrieval benchmark comparing full-body grep vs summary-only routing (hit@k, MRR)."""
 from __future__ import annotations
 
 import argparse

@@ -1,23 +1,7 @@
 #!/usr/bin/env python3
-"""`paf tests-fail-on-base`: a new test must fail without the change it tests.
+"""Prove modified/added tests fail on base commit and pass on head (`paf tests-fail-on-base`).
 
-"A check you've never seen fail proves nothing" (Lauren Tan, pstack guide 06).
-A test that also passes on the base commit does not prove the change does
-anything. This command copies the test files the branch added or modified onto
-a temporary worktree of the base commit, links untracked local dependency dirs
-(`.venv`, `venv`, `node_modules`, or `--link-dir`) so installed runtimes work
-in the base worktree, runs the test command there, then runs it on head.
-
-Change types (`--change-type`):
-  - `auto` (default): enforces fail-on-base when code changed; exempts pure
-    docs-only branches that touch no code or test files.
-  - `bugfix` / `feature`: strict fail-on-base (fails on base, passes on head).
-  - `refactor`: behavioral equivalence (passes on BOTH base and head).
-  - `docs` / `config`: exempt only when every changed file matches the allowed
-    doc/config set (refuses exemption if any code file changed).
-
-Exit codes: 0 proven or exempt; 1 not proven or invalid exemption; 2 usage/setup
-error; 3 no added or modified test files.
+Exit codes: 0 proven/exempt; 1 failed/invalid exemption; 2 usage/setup error; 3 no changed test files.
 """
 
 from __future__ import annotations

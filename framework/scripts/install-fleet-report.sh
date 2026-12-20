@@ -1,17 +1,5 @@
 #!/bin/bash
-# Install the weekly fleet bloat report as a launchd job on THIS machine.
-#
-# The plist is generated here from $FACTORY_ROOT rather than committed, for the same
-# reason install-launchd.sh does it: a committed plist hardcodes one machine's absolute
-# path, so on any other machine the job silently never exists. That is how the dream
-# pipeline died unnoticed once already.
-#
-# The job is read-only. It measures the fleet and pushes a Telegram message only when
-# something is flagged, so a quiet week produces no notification.
-#
-# Usage: bash framework/scripts/install-fleet-report.sh            # install or refresh
-#        bash framework/scripts/install-fleet-report.sh --status
-#        bash framework/scripts/install-fleet-report.sh --uninstall
+# Generate and install the weekly read-only fleet bloat launchd job for this machine's checkout path.
 set -euo pipefail
 
 LABEL="com.project-agent-factory.fleet-report"

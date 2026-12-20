@@ -1,41 +1,17 @@
 #!/bin/bash
-# PreToolUse reminder: risky DB/prod commands require reading the relevant
-# ENGINEERING-LESSONS section first. Deterministic point-of-use enforcement —
-# the lazy-load pointer in AGENTS.md ("動 DB 前先讀") was measurably ignored
-# (canary test 2026-08-15), and instruction adherence decays with session
-# length; hooks don't.
-#
-# Blocks the FIRST risky command per session (exit 2 with instructions),
-# then stands down for the rest of the session (marker file keyed by
-# session_id), so it reminds without nagging.
-#
-# Matching rule (tightened 2026-08-18 after a measured false positive: a
-# read-only analysis script was blocked because a regex literal *inside its
-# heredoc* contained the string "mysql|psql" — one wasted round-trip, and the
-# blocked call's heredoc never landed, so the whole command had to be retyped).
-# Heredoc bodies are DATA, not commands, so the two halves get different rules:
-#   shell text   -> a DB/prod CLI actually invoked in command position
-#   heredoc body -> only a real write statement (a heredoc IS how SQL and inline
-#                   scripts get fed to a client, so bodies still matter)
-# Deliberate gap: a write statement that appears only in shell text without any
-# DB client (`grep "DELETE FROM" audit.sql`) no longer fires. Nothing risky is
-# reachable that way, and it was the other half of the false-positive surface.
+# PreToolUse reminder: pause once per session before DB/prod commands (heredoc bodies checked for writes only).
 
 INPUT=$(cat)
 COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty')
 SESSION=$(echo "$INPUT" | jq -r '.session_id // "nosession"')
 [ -z "$COMMAND" ] && exit 0
 
-# Heredoc bodies are data, not commands — see lib/command-text.sh for the
-# measured cases that motivated the split.
 . "$(dirname "$0")/lib/command-text.sh"
 
 SHELL_TEXT=$(command_shell_text "$COMMAND")
 BODY_TEXT=$(command_heredoc_bodies "$COMMAND")
 
-# Command position: start of input, or after a pipe/separator/subshell, allowing
-# sudo and leading VAR=value assignments. Word end is spelled with a trailing
-# class rather than \b, which is not portable across BSD and GNU grep.
+# Command-position prefix (portable across BSD/GNU grep; avoids non-portable \b).
 CMD_POS='(^|[|;&`(]|\$\()[[:space:]]*(sudo[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*'
 DB_CLI="${CMD_POS}(sqlite3|psql|mysql|mysqldump|mongosh|mongo|redis-cli)([[:space:]]|$)"
 INFRA="${CMD_POS}(gcloud[[:space:]]+(run|sql|scheduler)|kubectl[[:space:]]+(apply|delete|rollout)|(npx[[:space:]]+)?prisma[[:space:]]+migrate)([[:space:]]|$)"
@@ -47,9 +23,7 @@ printf '%s\n' "$SHELL_TEXT" | grep -qiE "$INFRA"  && RISKY=1
 printf '%s\n' "$BODY_TEXT"  | grep -qiE "$WRITE_RE" && RISKY=1
 [ "$RISKY" = 0 ] && exit 0
 
-# Read-only sqlite invocations are fine (heuristic: no write verbs anywhere).
-# Deliberately not extended to psql/mysql: those reach shared and prod databases,
-# where even a read is worth one reminder per session.
+# Allow read-only sqlite3 (psql/mysql still trigger once per session).
 OTHER_CLI="${CMD_POS}(psql|mysql|mysqldump|mongosh|mongo|redis-cli)([[:space:]]|$)"
 if printf '%s\n' "$SHELL_TEXT" | grep -qiE "${CMD_POS}sqlite3([[:space:]]|$)" \
    && ! printf '%s\n' "$SHELL_TEXT" | grep -qiE "$OTHER_CLI" \
@@ -62,8 +36,6 @@ MARKER="${TMPDIR:-/tmp}/lessons-reminded-${SESSION}"
 [ -f "$MARKER" ] && exit 0
 touch "$MARKER"
 
-# Self-locate: this hook lives at <factory>/framework/hooks/, so the factory
-# root is two levels up — machine-agnostic (clone location differs per machine).
 FACTORY_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 
 cat >&2 <<EOF

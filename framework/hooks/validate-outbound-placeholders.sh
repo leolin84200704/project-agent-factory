@@ -1,22 +1,8 @@
 #!/bin/bash
-# PreToolUse guard on tools that put text in front of other people (Outlook
-# drafts/sends, Teams, Slack, Jira comments): the text must not carry an
-# unfilled placeholder such as [TBD], TODO or [...].
-#
-# Why a hook and not prose: the rule "no placeholders inside the outgoing body;
-# open decisions belong in the report to Leo" was written down on 2026-10-13
-# (INCIDENT-20261013 R7) and re-violated two days later, when an Outlook-ready
-# draft to a vendor carried "Requisitions: [TBD]". A draft that looks finished
-# gets sent; the placeholder then reaches the partner verbatim.
-#
-# Pauses once per distinct text (exit 2). Re-running the same call passes, so a
-# deliberate literal (e.g. a Jira comment quoting code that contains TODO) is
-# one justified retry away, not impossible.
+# PreToolUse guard: pause once per distinct outbound text containing unfilled placeholders (TBD/TODO/[...]).
 
 INPUT=$(cat)
 SESSION=$(echo "$INPUT" | jq -r '.session_id // "nosession"')
-# Every string in tool_input except identifiers: body, comment, message, text,
-# subject, whatever the tool calls it.
 TEXT=$(echo "$INPUT" | jq -r '
   .tool_input // {} | paths(scalars) as $p
   | select(($p[-1] | tostring | test("(?i)(^|_)(id|ids|cloudId|messageId|channel|channel_id|thread_ts|issueIdOrKey|uri|url)$")) | not)

@@ -1,16 +1,5 @@
 #!/bin/bash
-# PreToolUse guard on `git commit`: staged NON-markdown files must not
-# introduce CJK text. Deterministic enforcement (ENFORCEMENT-LADDER.md tier 5)
-# of the AGENTS.md rule "code, comments, commit content in English" — the
-# prose rule alone decays with session length.
-#
-# Scope is deliberately narrow: markdown/docs are exempt. A doc's language
-# follows the repo owner's convention, which is a human judgment (the
-# ask-first rule: personal repo -> owner decides; team repo -> the team must
-# accept the convention). Code files carry no such discretion.
-#
-# Pauses once per session+repo (exit 2); a justified retry passes — CJK can
-# be legitimate (i18n resources, test fixtures), so this reminds, not forbids.
+# PreToolUse guard on `git commit`: pause once per session+repo if staged non-markdown files add CJK text.
 
 INPUT=$(cat)
 COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty')

@@ -1,42 +1,6 @@
 #!/bin/bash
-# PreToolUse gate: outbound text and DB writes need a passing fact-check receipt
-# from `paf factcheck` (framework/FACT-CHECK.md, AGENTS.md principle 6).
-#
-# Why a hook: by 2026-11-18 the repo held more than a hundred prose rules about
-# verifying facts, and wrong facts still went out. The OptiMantra practice-ID
-# list (VP-19079) was built from a label column and an inference, and it was sent
-# that day. Prose rules are the weakest tier of the enforcement ladder; this hook
-# checks, at the point of sending, that the facts were run through a tool that
-# actually returned data.
-#
-# What counts as "outbound" or "DB write":
-#   - MCP tools that put text in front of people: Slack send/draft/schedule,
-#     Outlook draft/send/forward, Teams, Jira comment/create/edit, Confluence
-#     create/update.
-#   - Bash: `gh pr|issue create|comment|edit|review`; a DB client invoked with
-#     a write statement, or a write statement inside a heredoc body that feeds an
-#     interpreter (python, node, ruby, perl, ...). A heredoc written to a file with
-#     cat is prose, not a write.
-#   - MCP SQL tools (*mysql_query*) whose SQL is a write statement.
-#
-# A receipt matches when it passed, is younger than PAF_FACTCHECK_MAX_AGE_MIN
-# (default 120) minutes, and its "target" string (or the part after "kind:")
-# appears in the tool call. Receipts live in PAF_FACTCHECK_DIR
-# (default ~/.cache/paf/factcheck).
-#
-# PAF_FACTCHECK_REQUIRE_DUAL=1 accepts only receipts that passed dual-model
-# verification (`paf factcheck --verify`): verifier family differs from the
-# author's, and the receipt's HMAC (consensus key) is valid. Every log line
-# records whether the matching receipt was dual or single.
-#
-# Modes (PAF_FACTCHECK_MODE):
-#   warn  (default) pause once per session and target with instructions; the same
-#         call re-run passes and is logged as an override. Use this for the
-#         measurement period before switching to block.
-#   block every call without a matching receipt is refused.
-#   off   no-op.
-# Every decision is appended to hook-log.jsonl in the receipt directory, so the
-# warn period yields counts of hits, overrides and matches.
+# PreToolUse gate: require a valid `paf factcheck` receipt before outbound messages or DB writes.
+# Modes (PAF_FACTCHECK_MODE): warn (default, pause once), block, off.
 
 MODE="${PAF_FACTCHECK_MODE:-warn}"
 [ "$MODE" = "off" ] && exit 0
@@ -72,18 +36,14 @@ case "$TOOL" in
       KIND="db-write"
     elif printf '%s\n' "$BODY_TEXT" | grep -qiE "$WRITE_RE" \
          && printf '%s\n' "$SHELL_TEXT" | grep -qiE "${CMD_POS}(python[0-9.]*|node|ts-node|npx|bun|deno|ruby|perl|php|sqlite3)([[:space:]]|$)"; then
-      # A heredoc body only executes when it feeds an interpreter. `cat > notes.md <<EOF`
-      # that merely names a write verb is prose (first live false positive, 2026-11-18).
+      # Heredoc writes count only when fed to an interpreter (never `cat > file`).
       KIND="db-write"
       TEXT_MATCH=1
     fi ;;
 esac
 [ -z "$KIND" ] && exit 0
 
-# A write verb found in a heredoc that feeds an interpreter is a text match, not a parsed statement: a
-# test file being written or a query against a scratch SQLite copy looks the same as a prod write. In
-# block mode that would stop the work with no way on, so this one branch keeps the warn behaviour unless
-# PAF_FACTCHECK_HEREDOC_MODE=block. Outbound tools, MCP SQL and the psql / mysql clients are not affected.
+# Text-matched interpreter heredocs default to warn unless PAF_FACTCHECK_HEREDOC_MODE=block.
 if [ "$MODE" = "block" ] && [ "${TEXT_MATCH:-0}" = "1" ]; then
   MODE="${PAF_FACTCHECK_HEREDOC_MODE:-warn}"
 fi

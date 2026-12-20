@@ -102,21 +102,7 @@ def run(
     path_prefix: Path | None = None,
     path_only: Path | None = None,
 ) -> tuple[int, str]:
-    """Invoke the report against a fixture root.
-
-    Fixtures build one or two repositories, which is below the production floor that stops a
-    nearly-empty survey from reporting a clean fleet, so the floor is lowered here and
-    asserted on its own below. The heartbeat is redirected so a test run never overwrites the
-    real one.
-
-    `fetch=True` exercises the remote-read paths for real against the local bare repos
-    `make_repo_with_origin` creates, with no network involved. Those paths carry the whole
-    point of the report — reading `origin/<branch>` rather than the working tree — so leaving
-    them unexercised would let the exact bug this was written to fix pass every case.
-    `path_prefix` prepends a directory to PATH, which is how a stub `gh` gets exercised
-    through the real subprocess boundary. `path_only` *replaces* PATH, which is the only way
-    to test a binary being absent: prepending cannot hide the host's own `gh`.
-    """
+    """Invoke fleet-bloat-report against a fixture root (`path_only` replaces PATH to hide host `gh`)."""
     heartbeat = root / "heartbeat.json"
     env = clean_env()
     if path_prefix is not None:
@@ -176,13 +162,7 @@ def rewind(repo: Path, commits: int) -> None:
 
 
 def forget_remote_ref(repo: Path) -> None:
-    """Point this clone's `origin/<branch>` back at the checked-out commit.
-
-    `git push` advances the pusher's own `refs/remotes/origin/<branch>`, so a fixture that
-    pushes and then rewinds leaves the clone already knowing the newest commit. Every
-    assertion about "reading the remote" would then pass with the fetch deleted outright.
-    Rewinding the tracking ref too means the fresh answer can only have come from a fetch.
-    """
+    """Reset `refs/remotes/origin/<branch>` back to HEAD so fresh remote data can only come from a real fetch."""
     subprocess.run(
         ["git", "update-ref", f"refs/remotes/origin/{current_branch(repo)}", "HEAD"],
         cwd=repo, env=clean_env(), check=True,
@@ -190,12 +170,7 @@ def forget_remote_ref(repo: Path) -> None:
 
 
 def isolated_bin(directory: Path) -> Path:
-    """A PATH holding `git` and nothing else — in particular, no `gh`.
-
-    The survey still needs `git` to recognise a repository at all, so the assertions that
-    follow a missing-`gh` run double as the check that this symlink worked: a `git` that
-    could not run would leave no rows to assert against.
-    """
+    """Create a PATH directory exposing only `git` (hiding `gh`)."""
     directory.mkdir(parents=True, exist_ok=True)
     real_git = shutil.which("git")
     if real_git:

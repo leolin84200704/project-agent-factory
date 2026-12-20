@@ -1,25 +1,7 @@
 #!/usr/bin/env python3
-"""paf_watcher — Cryptographic HMAC consensus signing, cross-machine claim locks,
-and ETag/state-driven dual-model PR consensus watcher (`claude` <-> `gemini`).
+"""HMAC consensus signing, TTL claim locks, and ETag-driven dual-model PR watcher (`claude` <-> `gemini`).
 
-Design invariants:
-  1. Unforgeable wrapper-stamped signatures: In automated reviews, headless model CLIs
-     (`claude` and `agy`) run in read-only sandboxes with `PAF_CONSENSUS_KEY*` scrubbed
-     from their environment. They emit structured JSON only; the outer Python runner
-     stamps `model_family`, `session_id`, `host`, `head_sha`, and `sig` (HMAC-SHA256).
-  2. Fail-closed verification with live objections: Under `require_hmac: true` (the default
-     for `watch-prs` and `project-agent-factory`), unsigned (`sig` missing/stripped) and
-     tampered `author`/`approve` markers fail closed. When a repo explicitly sets
-     `require_hmac: false` for migration, unsigned markers are accepted while any present
-     `sig` that fails HMAC still fails closed. Objections (`request_changes`,
-     `blocking_count > 0`, `needs_human_decision: true`) remain blocking even when unsigned.
-  3. Single-writer host affinity + TTL claim locks: Only `author_host` executes
-     `request_changes` fixes or `merge-consensus` on a PR, eliminating cross-Mac git push
-     and merge races. Reviewers coordinate via `<!-- paf-claim: ... -->` comments with TTL.
-  4. Outage resilience: Primary consensus requires heterogeneous families (`claude` <-> `gemini`).
-     When `allow_same_family_fallback: true` and the heterogeneous CLI fails (quota/outage),
-     the watcher spawns a brand-new blank read-only session of the same family (never `--resume`)
-     whose distinct `session_id` is cryptographically verified against the authoring session.
+Wrapper stamps HMAC signatures outside sandboxed CLIs; fail-closed on missing/invalid signatures; single-writer `author_host`.
 """
 
 from __future__ import annotations
@@ -195,12 +177,7 @@ def _agy_queue_lock_path() -> Path:
 
 @contextlib.contextmanager
 def _agy_slot(max_wait_sec: float | None = None):
-    """One agy process at a time on this machine.
-
-    Three consensus runs started together on 2026-12-01 each launched agy at once, and two of the three
-    hit the 660 s review timeout; run one after another, the same reviews finished. The wait in this queue
-    happens before the reviewer starts, so it does not count against the review timeout.
-    """
+    """Serialize local `agy` runs on one host; queue wait happens before review timeout starts."""
     path = _agy_queue_lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     limit = AGY_QUEUE_WAIT_SEC if max_wait_sec is None else max_wait_sec
@@ -382,18 +359,7 @@ def _key_shield_enabled() -> bool:
 
 
 def _agy_confinement_settings(key_file: Path | None, *, allow_write: bool = False) -> str:
-    """Session-only agy settings that deny reading the consensus key and its lock.
-
-    agy's headless sandbox already denies reads and writes outside the workspace and every
-    shell command (probed 2026-11-19: a shell call stayed denied even with `command(**)`
-    allowed). These deny rules keep the key out of reach even if the user's own agy
-    settings allow reading it: in the same probe an exact-path `read_file(<path>)` allow
-    let agy read a canary file, and adding the same exact-path deny blocked it. A
-    `read_file(<dir>/**)` deny did not block it, so each path is listed literally, both as
-    given and resolved (a symlinked ~/.config would otherwise slip through). For author
-    turns that may edit files, `write_file` (the action agy reports for its Edit tool) is
-    denied on the same paths.
-    """
+    """Build session-only `agy` exact-path deny settings for consensus.key (raw + resolved, since globs do not block exact allows)."""
     raw: list[Path] = [DEFAULT_KEY_FILE]
     env_val = (os.environ.get("PAF_CONSENSUS_KEY_FILE") or "").strip()
     if env_val:
@@ -415,15 +381,7 @@ def _agy_confinement_settings(key_file: Path | None, *, allow_write: bool = Fals
 
 @contextlib.contextmanager
 def _shield_key_file(key_file: Path | None) -> Any:
-    """Optionally set 0000 on consensus.key while an untrusted model CLI runs.
-
-    Off by default. Each reviewer CLI is confined instead (claude: allow rules scoped to
-    the worktree plus deny settings; agy: --sandbox plus `_agy_confinement_settings`), so
-    the key no longer has to be locked for the whole review. Holding an exclusive lock for
-    up to the review timeout serialized every paf session on the machine: one review at a
-    time, and no signing anywhere meanwhile. Set PAF_SHIELD_KEY_DURING_REVIEW=1 to restore
-    the serial 0000 shield as an extra layer.
-    """
+    """Optionally chmod 0000 on consensus.key during review when `PAF_SHIELD_KEY_DURING_REVIEW=1` (off by default to allow parallel reviews)."""
     target = key_file.expanduser().resolve() if key_file is not None else None
     if target is None or not os.path.lexists(target) or not _key_shield_enabled():
         yield
@@ -647,12 +605,7 @@ def resolve_gemini_key_file() -> Path:
 
 
 def gemini_api_key(base_env: dict[str, str] | None = None) -> str:
-    """The Gemini API key for agy: the environment first, then the key file.
-
-    The key used to live only in the interactive shell profile. A shell that does not read it (a background
-    job, launchd, cron, CI) started agy without GEMINI_API_KEY and the review stopped on its first step, three
-    times in three days (2026-11-16 to 2026-11-18). The file makes the key independent of how paf was started.
-    """
+    """Return `GEMINI_API_KEY` from env first, falling back to `resolve_gemini_key_file()` for non-interactive shells."""
     env = base_env if base_env is not None else os.environ
     value = (env.get("GEMINI_API_KEY") or "").strip()
     if value:
@@ -857,13 +810,7 @@ def _without_verify_artifact(chunk: str) -> str:
 
 
 def pr_description_for_prompt(pr_data: dict[str, Any], limit: int = PR_DESCRIPTION_LIMIT) -> str:
-    """The author's PR description for a model prompt.
-
-    What paf appends to the body is left out: each `paf verify` artifact (a table with every command, a few
-    thousand characters) and the consensus marker. They pushed the author's own text past the clip, so a
-    reviewer was handed a description that ended before the live-verification section and kept reporting
-    that section as missing. A description that is still longer than `limit` is clipped with a line that
-    says so, because a silent clip reads as "the author did not write it"."""
+    """Return author PR body with paf-appended verify tables/markers stripped, plus explicit truncation notice if clipped."""
     # GitHub returns CRLF once the description has been edited in the web UI
     body = str(pr_data.get("body") or "").replace("\r\n", "\n")
     # Only the invisible marker comment is removed: text appended after it is still the author's text
@@ -3388,12 +3335,7 @@ def watch_repo_once(
     backoff_sec: int = 180,
     author_fix_hook: Callable[[Path, dict[str, Any], dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any]:
-    """Run one ETag-aware consensus watch tick on `repo`.
-
-    Note: `author_fix_hook` is an optional Python callback for daemon integrations;
-    the standalone `paf watch-prs` CLI executes sandboxed reviews, claim locks, and
-    `author_host` `merge-consensus` while leaving code-fix commits to authoring sessions.
-    """
+    """Run one ETag-aware consensus watch tick on `repo` (`author_fix_hook` is optional for daemon callers)."""
     repo = repo.expanduser().resolve()
     slug = repo_slug or infer_repo_slug(repo)
     resolved_host = resolve_host_id(host_id)

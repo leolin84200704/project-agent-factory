@@ -1,20 +1,5 @@
-# Shared by the PreToolUse hooks that inspect a Bash command.
-#
-# A command string carries two kinds of text: the shell doing things, and data
-# it is merely transporting — heredoc bodies holding a script, a commit message,
-# a PR body. Guards that grep the whole string treat prose as instructions and
-# block work that touches nothing. Three measured cases on 2026-08-18: a regex
-# literal naming a DB client, a PR created with `--base main`, and a commit
-# message that quoted a force-push command as an example.
-#
-# Blocked calls are discarded whole, so every one of these also destroyed the
-# `git add && git commit` or heredoc chained ahead of it.
-#
-# Usage: source this file, then
-#   SHELL_TEXT=$(command_shell_text "$COMMAND")   # heredoc bodies removed
-#   BODY_TEXT=$(command_heredoc_bodies "$COMMAND") # only the bodies
-#
-# Quotes are written as \047 / \042 so the awk program needs no shell escaping.
+# Split a Bash command string into executable shell text vs heredoc data bodies.
+# Quotes use \047 / \042 so awk needs no shell escaping.
 
 _command_split() {  # _command_split <mode:shell|body> <command>
   printf '%s\n' "$2" | awk -v mode="$1" '

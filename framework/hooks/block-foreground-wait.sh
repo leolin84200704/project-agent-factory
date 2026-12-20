@@ -1,21 +1,6 @@
 #!/bin/bash
-# PreToolUse guard for Bash: a command that only waits must not hold the conversation.
-#
-# Measured on the LIS instance (494 sessions, 2026-11-10 to 2026-12-01): 34% of all
-# foreground Bash time was sleep and polling loops, and 19% was dual-model review and
-# fact-check runs. While such a command runs in the foreground the session cannot answer
-# the user. Run in the background, the harness re-invokes the session when it exits.
-#
-# Blocks (exit 2) a foreground Bash call that is one of:
-#   - sleeps adding up to 30 seconds or more
-#   - a for/while/until loop that contains a sleep of 5 seconds or more
-#   - a known waiter: gh run watch, gh pr checks --watch, kubectl rollout status,
-#     kubectl wait, paf ship / drive-consensus / merge-consensus / watch-prs,
-#     paf factcheck with --tier standard or high
-#
-# Passes when the call already has run_in_background, when the command carries
-# PAF_FOREGROUND_WAIT=1, and in a headless run (`claude -p`), where no later turn
-# exists to receive the result. Receives the PreToolUse JSON on stdin.
+# PreToolUse guard for Bash: block foreground sleep/polling/wait commands (exit 2);
+# allow run_in_background, PAF_FOREGROUND_WAIT=1, or headless `claude -p`.
 
 INPUT=$(cat)
 COMMAND=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty')
@@ -24,8 +9,7 @@ BACKGROUND=$(printf '%s' "$INPUT" | jq -r '.tool_input.run_in_background // fals
 [ "$BACKGROUND" = "true" ] && exit 0
 printf '%s' "$COMMAND" | grep -q 'PAF_FOREGROUND_WAIT=1' && exit 0
 
-# Headless: the claude process that spawned this hook was started with -p / --print.
-# PAF_HOOK_PARENT_ARGS lets the test state the parent's arguments.
+# Allow headless `claude -p`; PAF_HOOK_PARENT_ARGS lets tests inject parent args.
 if [ -n "${PAF_HOOK_PARENT_ARGS+x}" ]; then
   ARGS="$PAF_HOOK_PARENT_ARGS"
 else

@@ -1,14 +1,7 @@
 #!/usr/bin/env python3
-"""Deterministic SessionStart profile router shared by Claude Code and Antigravity.
+"""SessionStart profile router shared by Claude Code and Antigravity.
 
-Resolves each active workspace to exactly one L1 profile (`personal` or `engineering`)
-from `.agent-factory/instance.json` (falling back to workspace shape when absent) and
-emits the exact startup file list so personal agents never preload engineering rules or
-another personal agent's memory.
-
-Privacy invariant: inspects only directories present in the current session's `cwd` or
-`workspacePaths`, never reads file contents of private repos, and never mentions paths
-outside the active workspace and the factory root.
+Privacy invariant: inspects only active workspace paths; never reads private repo contents.
 """
 
 from __future__ import annotations

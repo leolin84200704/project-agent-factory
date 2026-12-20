@@ -410,13 +410,7 @@ def _parse_claude_envelope(raw_out: str) -> dict[str, Any] | None:
 
 
 def _evaluate_claude_result(returncode: int, stdout: str, stderr: str) -> tuple[bool, str]:
-    """Judge claude -p outcome from its structured JSON envelope, never prose substrings.
-
-    Matching 'API Error' across free-form model prose causes false retries whenever a dream
-    summarizes an API-error incident. Parsing `--output-format json` checks `is_error` and
-    `api_error_status` directly. When no JSON envelope can be parsed, fallback scans combined
-    stdout+stderr for API errors and rejects empty stdout.
-    """
+    """Judge claude -p via its JSON envelope (`is_error`/`api_error_status`); fallback avoids matching prose."""
     raw_out = (stdout or "").strip()
     envelope = _parse_claude_envelope(raw_out)
 

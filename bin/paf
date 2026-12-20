@@ -1,30 +1,5 @@
 #!/usr/bin/env python3
-"""paf — Unified High-Trust Agent Factory CLI.
-
-Shared operational engine for `project-agent-factory` and `personal-agent-factory`.
-
-Commands:
-  paf score            Rebuild memory scores, links, and clamped L2 `_index.md` + `journal/_index.md`
-  paf lint-code        Run Dune Architecture deterministic static checks (`dune_lint.py`)
-  paf verify           Execute `.agent-verify.json` deterministic gates and emit Verification Artifact
-  paf record-review    Record SHA-pinned Blind Adversarial Reviewer receipt in `<git-common-dir>/paf-reviews/`
-  paf check-consensus  Verify SHA-pinned heterogeneous dual-model consensus (`<!-- paf-consensus: ... -->`) on a PR
-  paf post-consensus   Post a SHA-pinned consensus marker comment on a PR (and optionally auto-merge on approve)
-  paf merge-consensus  Atomically merge a PR once heterogeneous dual-model consensus + CI pass, then verify post-merge
-  paf drive-consensus  Drive persistent two-session PR consensus, auto-merge, session close, and post-deploy check
-  paf init-consensus-key  Provision or rotate the 0600 local HMAC-SHA256 shared key (`~/.config/paf/consensus.key`)
-  paf watch-prs        ETag/state-driven cross-model PR consensus reviewer, claim coordinator, and auto-merger
-  paf install-watcher  Generate (and optionally load) macOS launchd StartInterval plist for `paf watch-prs`
-  paf ship             Autonomous PR -> CI -> Consensus / Blind Review -> atomic merge -> post-merge verify -> auto-revert
-  paf select-model     Assess task/PR complexity and select optimal Gemini 4 / Claude 5 models & efforts per role
-  paf factcheck        Run every claim's command, optionally dual-model verify, and write a receipt (framework/FACT-CHECK.md)
-  paf tests-fail-on-base  Prove new/modified tests fail on the base commit and pass on head
-  paf dream            Run unified 6-phase incremental memory consolidation for an agent instance
-  paf propose-lesson   Submit a cross-instance lesson via an ephemeral worktree PR (or offline outbox)
-  paf sync             Synchronize and check dual-harness bootstrap files, git hooksPath, outbox, and launchd
-  paf audit            Audit agent/product repos for manifest, `.agent-verify.json`, script drift, and index bloat
-  paf garden           Run codebase hygiene checks (dune_lint, stale merged branches, unmerged proposals)
-"""
+"""paf — Unified High-Trust Agent Factory CLI for project-agent-factory and personal-agent-factory."""
 
 from __future__ import annotations
 
@@ -275,14 +250,7 @@ def _governance_needs_human(
     args: argparse.Namespace,
     consensus_approved: bool,
 ) -> bool:
-    """Governance/permission-file PRs merge on heterogeneous dual-model consensus alone (Leo, 2026-11-16).
-
-    Leo's explicit approval is still required when:
-    1. A PR modifies any path declared in `human_only_files` (such as L0 `CORE.md`), or strips an entry
-       from the base branch's `human_only_files`.
-    2. The PR has no verified dual-model consensus on its head SHA.
-    3. The repo opts in with `"governance_requires_human": true` in `.agent-verify.json`.
-    """
+    """Require human approval only for `human_only_files` edits/removals, missing consensus, or explicit `governance_requires_human`."""
     if not gov_files or getattr(args, "approved_governance", False) or getattr(args, "approved_main", False):
         return False
     base_cfg = _base_verify_contract(repo, base_branch)

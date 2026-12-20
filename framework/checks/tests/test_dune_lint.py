@@ -161,8 +161,7 @@ def main() -> int:
     else:
         print("PASS actionable remediation message format")
 
-    # 7. tracked_only: a push gate judges tracked files; another session's untracked scratch file must not
-    #    fail it, while the same text in a tracked file still does (and the default still reads both)
+    # 7. tracked_only skips untracked scratch files while still checking tracked ones
     import subprocess
 
     root = pathlib.Path(tempfile.mkdtemp())
@@ -170,7 +169,6 @@ def main() -> int:
     (root / "tracked_ok.py").write_text("x = 1\n", encoding="utf-8")
     (root / "tracked_bad.py").write_text(cjk, encoding="utf-8")
     (root / "scratch.py").write_text(cjk, encoding="utf-8")
-    # no global hooks and no signing: the temp repo must not run this machine's git configuration
     git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
            "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"]
     subprocess.run(git + ["init", "-q"], check=True)
@@ -183,6 +181,95 @@ def main() -> int:
         failures += 1
     else:
         print("PASS tracked_only skips untracked files and still reads tracked ones")
+
+    # 8. DUNE006: comment blocks, docstrings, comment ratio, string-hash safety, and config overrides
+    ok_hash = "#!/usr/bin/env python3\n" + "".join(f"# ok {i}\n" for i in range(6)) + "x = 1\n"
+    bad_hash = "#!/usr/bin/env python3\n" + "".join(f"# bad {i}\n" for i in range(7)) + "x = 1\n"
+    string_hash = 'TEXT = """\n' + "".join(f"# md heading {i}\n" for i in range(10)) + '"""\n'
+    ok_mod_doc = '"""\n' + "".join(f"line {i}\n" for i in range(8)) + '"""\nx = 1\n'
+    bad_mod_doc = '"""\n' + "".join(f"line {i}\n" for i in range(9)) + '"""\nx = 1\n'
+    ok_fn_doc = 'def f():\n    """\n    a\n    b\n    c\n    """\n    return 1\n'
+    bad_fn_doc = 'def f():\n    """\n    a\n    b\n    c\n    d\n    """\n    return 1\n'
+    ok_slash = "".join(f"// ok {i}\n" for i in range(6)) + "export const a = 1;\n"
+    bad_slash = "".join(f"// bad {i}\n" for i in range(7)) + "export const a = 1;\n"
+    bad_block_js = "/*\n" + "".join(f" * line {i}\n" for i in range(5)) + " */\nexport const b = 1;\n"
+    ok_ratio = "".join(f"x_{i} = {i}\n" for i in range(32)) + "".join(
+        f"# c{i}\n" for i in range(4)
+    ) + "z = 1\n" + "".join(f"# d{i}\n" for i in range(3))
+    bad_ratio = "".join(f"x_{i} = {i}\n" for i in range(28)) + "".join(
+        f"# c{i}\nx_p{i} = {i}\n" for i in range(11)
+    )
+    findings = run_case(
+        {
+            "src/ok_hash.py": ok_hash,
+            "src/bad_hash.py": bad_hash,
+            "src/string_hash.py": string_hash,
+            "src/ok_mod_doc.py": ok_mod_doc,
+            "src/bad_mod_doc.py": bad_mod_doc,
+            "src/ok_fn_doc.py": ok_fn_doc,
+            "src/bad_fn_doc.py": bad_fn_doc,
+            "src/ok_slash.ts": ok_slash,
+            "src/bad_slash.ts": bad_slash,
+            "src/bad_block.ts": bad_block_js,
+            "src/ok_ratio.py": ok_ratio,
+            "src/bad_ratio.py": bad_ratio,
+        }
+    )
+    d6_codes = sorted((f.code, f.rel_path) for f in findings)
+    expected_d6 = [
+        ("DUNE006", "src/bad_block.ts"),
+        ("DUNE006", "src/bad_fn_doc.py"),
+        ("DUNE006", "src/bad_hash.py"),
+        ("DUNE006", "src/bad_mod_doc.py"),
+        ("DUNE006", "src/bad_ratio.py"),
+        ("DUNE006", "src/bad_slash.ts"),
+    ]
+    if d6_codes != expected_d6:
+        print(f"FAIL DUNE006: got {d6_codes}, expected {expected_d6}")
+        failures += 1
+    else:
+        print("PASS DUNE006 comment/docstring bloat detection and boundaries")
+
+    disabled = run_case(
+        {"src/bad_hash.py": bad_hash},
+        verify_cfg={"dune_lint": {"disable_rules": ["DUNE006"]}},
+    )
+    relaxed = run_case(
+        {"src/bad_hash.py": bad_hash},
+        verify_cfg={"dune_lint": {"comment_limits": {"max_comment_block_lines": 7}}},
+    )
+    if disabled or relaxed:
+        print(f"FAIL DUNE006 overrides: disabled={disabled} relaxed={relaxed}")
+        failures += 1
+    else:
+        print("PASS DUNE006 disable_rules and comment_limits overrides")
+
+    # 9. DUNE006 comment_bloat_scope: default "changed" checks only branch-touched files vs origin/main,
+    #    while explicit "all" checks untouched legacy files too.
+    scope_root = pathlib.Path(tempfile.mkdtemp())
+    scope_git = [
+        "git", "-C", str(scope_root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+        "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+    ]
+    subprocess.run(scope_git + ["init", "-q", "-b", "main"], check=True)
+    (scope_root / "legacy.py").write_text(bad_hash, encoding="utf-8")
+    subprocess.run(scope_git + ["add", "legacy.py"], check=True)
+    subprocess.run(scope_git + ["commit", "-q", "-m", "base"], check=True)
+    subprocess.run(scope_git + ["update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+    subprocess.run(scope_git + ["checkout", "-q", "-b", "feat/x"], check=True)
+    (scope_root / "touched.py").write_text(bad_hash, encoding="utf-8")
+    subprocess.run(scope_git + ["add", "touched.py"], check=True)
+    subprocess.run(scope_git + ["commit", "-q", "-m", "add touched"], check=True)
+    changed_hits = sorted(f.rel_path for f in dl.lint_repo(scope_root, tracked_only=True))
+    (scope_root / ".agent-verify.json").write_text(
+        json.dumps({"dune_lint": {"comment_bloat_scope": "all"}}), encoding="utf-8"
+    )
+    all_hits = sorted(f.rel_path for f in dl.lint_repo(scope_root, tracked_only=True))
+    if changed_hits != ["touched.py"] or all_hits != ["legacy.py", "touched.py"]:
+        print(f"FAIL DUNE006 scope: changed={changed_hits} all={all_hits}")
+        failures += 1
+    else:
+        print("PASS DUNE006 changed vs all comment_bloat_scope")
 
     return 1 if failures else 0
 

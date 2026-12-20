@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
-"""model_router — Deterministic task & PR model selection engine for Gemini 4 and Claude 5.
-
-Single source of truth implementing the benchmark-backed routing rules from
-`framework/MODEL-BENCHMARK.md`. Evaluates incoming tickets, tasks, and PR diffs
-across four complexity/risk tiers (`trivial`, `standard`, `complex`, `critical`)
-and selects explicit `--model` and `--effort` flags for:
-  1. `router`   — Fast intake triage (1-5s)
-  2. `planner`  — Architecture, root-cause analysis, and debate (Work Loop Steps 2-4)
-  3. `executor` — Implementation and consensus author-fix turns (Work Loop Step 5)
-  4. `reviewer` — Adversarial verification and cross-model PR consensus (Work Loop Step 6)
-"""
+"""Deterministic task & PR model/effort router for Gemini and Claude roles (`router`, `planner`, `executor`, `reviewer`)."""
 
 from __future__ import annotations
 
@@ -711,13 +701,7 @@ def _extract_routing_dict(data: Any) -> dict[str, Any]:
 
 
 def load_repo_routing_config(repo: Path | None, *, base_branch: str | None = None) -> dict[str, Any]:
-    """Load `model_routing` config for `repo`.
-
-    When `base_branch` is supplied (e.g. during PR review or `--diff-base` evaluation),
-    reads `.agent-verify.json` strictly from the base git ref (`origin/<base>` or `<base>`)
-    and never falls back to the unreviewed working tree, preventing a PR from modifying
-    `.agent-verify.json` to weaken its own review routing.
-    """
+    """Load `model_routing` strictly from `base_branch` git ref when supplied so PRs cannot weaken their own review routing."""
     if repo is None:
         return {}
     repo_resolved = repo.expanduser().resolve()

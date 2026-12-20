@@ -1,72 +1,5 @@
 #!/usr/bin/env python3
-"""Fact-check runner behind `paf factcheck` (framework/FACT-CHECK.md).
-
-Every fact that a piece of outbound text, a DB write or a conclusion depends on
-is written as a triple: the statement, the source it comes from, and the command
-that proves it. This script runs each command itself and writes a receipt. A
-claim passes only when the command actually returned data; memory, notes,
-reasoning, an empty result, or a failing command never count.
-
-Verification is tiered (`low`, `standard`, `high`) and uses `model_router.py`
-to pick the verifier model and effort from the opposite model family:
-  - `low`: deterministic local receipt only (no verifier model call).
-  - `standard` (Approach 1 - Audit): the verifier inspects the author's triple
-    and run summary, judges `source_is_ground_truth`, `command_proves_statement`,
-    and `result_matches_statement`, and proposes counterexample commands that
-    must return nothing if the statement is true.
-  - `high` (Approach 2 - Blind + Approach 1 - Audit): the verifier first
-    proposes its own predicate-filtered source and read-only command blind
-    (without seeing the author's command or results). The script runs them,
-    compares source and predicate truth polarity, and then runs the full audit
-    and counterexample pass on every claim so shared blind spots and unfiltered
-    queries cannot slip through.
-
-The verifier never runs anything itself; every command it proposes passes a
-read-only check first. In hashes-only mode (the default) query output never
-reaches the verifier, only exit codes, line counts and hashes.
-
-Claims file (JSON):
-{
-  "target": "slack:C0B8YU8JZG8",
-  "tier": "standard",
-  "claims": [
-    {"id": "c1", "text": "56180 is an inactive NPI-type account", "category": "D",
-     "source": "lis_core_v7.clinic",
-     "command": "q \\"SELECT clinic_name, clinic_type FROM lis_core_v7.clinic WHERE clinic_id=56180 AND clinic_type='NPI'\\"",
-     "cross_check_command": "q \\"SELECT isActive FROM lis_core_v7.customer WHERE customer_id=12243 AND isActive=0\\""},
-    {"id": "c2", "text": "56180 never had an order", "category": "C", "kind": "negative",
-     "source": "lis_core_v7.order_info",
-     "command": "...returns nothing...", "control_command": "...same query on a clinic with orders..."},
-    {"id": "c3", "text": "Use 20600 for Genesis", "label": "inferred", "from": ["c1", "c2"]},
-    {"id": "c4", "text": "Khurana used to practice at Genesis", "label": "unchecked"}
-  ]
-}
-
-Sources registry (JSON), kept per instance. Lookup order: --sources, then
-$PAF_FACTCHECK_SOURCES, then ground-truth-sources.json or
-reference/ground-truth-sources.json at the root of the git repo containing the
-current directory:
-{
-  "phi": true,
-  "runners": [{"prefix": "python3 /path/lis-readonly-query.py", "kind": "sql",
-               "usage": "python3 /path/lis-readonly-query.py \\"<SQL>\\""}],
-  "entities": [
-    {"entity": "practice (clinic)",
-     "authoritative": [{"source": "lis_core_v7.clinic", "how": "clinic_id, clinic_name, clinic_type"}],
-     "derived": [{"source": "lis_emr.ehr_integrations.clinic_name", "note": "label typed at integration setup"}]}
-  ]
-}
-
-Deterministic rules:
-- verified claim: needs `source` and `command`; the command must exit 0 with
-  output, and an optional `expect_regex` must match.
-- a source listed as derived in the registry fails the claim.
-- kind=negative (category C): `control_command` must return data.
-- category D: `cross_check_command` must return data.
-- category F: `full_set_command` must return data.
-- inferred claim: `from` must list passing verified claims.
-- unchecked claim: allowed and listed, so the text says it was not checked.
-"""
+"""Fact-check runner behind `paf factcheck` (tiers: low, standard audit, high blind+audit)."""
 
 from __future__ import annotations
 
@@ -434,12 +367,7 @@ def readonly_problem(cmd: str, registry: dict[str, Any] | None) -> str | None:
 
 
 def _negative_no_match(kind: str, run: dict) -> bool:
-    """grep, rg and git grep exit 1 with no output when nothing matches.
-
-    For a negative claim that empty result is the expected answer, not a failed command,
-    so it does not count as an error. The control command still has to return data, and
-    exit 1 with any stdout or stderr (a real error) stays a failure.
-    """
+    """Allow exit 1 with empty stdout/stderr for negative grep/rg claims (control_command still required)."""
     return (
         kind == "negative"
         and run.get("exit_code") == 1
@@ -585,12 +513,7 @@ def resolve_tier(spec: dict[str, Any], target: str, claims: list[dict[str, Any]]
 
 
 def select_verifier_model(verifier_family: str, tier: str, *, is_db_write: bool = False) -> tuple[str, str, str]:
-    """Select (cli_model, effort, router_tier) via model_router.py for the opposite family.
-
-    Fact-checking runs frequently on small structured JSON payloads backed by deterministic command
-    execution, so it maps one router tier lighter than code-diff reviews (`standard` -> `trivial`,
-    `high` non-DB -> `standard`, `high` DB write -> `complex`).
-    """
+    """Select opposite-family verifier `(cli_model, effort, router_tier)` via model_router (one tier lighter than code diffs)."""
     if tier == "standard":
         router_tier = "trivial"
     elif is_db_write:

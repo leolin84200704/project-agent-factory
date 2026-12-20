@@ -1,18 +1,5 @@
 #!/bin/bash
-# Generate + install the launchd jobs (dream nightly, weekly Sunday 11:00)
-# for THIS machine's checkout path. Labels are derived from the instance
-# directory name, so the same script works for every instance unmodified.
-#
-# History: the old committed plists hardcoded one machine's absolute path, so
-# on any other machine the jobs silently never existed — that is how the dream
-# pipeline died without anyone noticing. Deriving everything from $AGENT_ROOT
-# at install time prevents that class of failure.
-#
-# Usage: bash scripts/install-launchd.sh          # install/refresh both jobs
-#        bash scripts/install-launchd.sh --status # show current state
-#        DREAM_HOUR=19 DREAM_MINUTE=0 bash scripts/install-launchd.sh
-#          (instances sharing a machine should stagger dream times so they
-#           don't compete for the same API quota window)
+# Generate and install machine-local dream + weekly launchd jobs derived from $AGENT_ROOT.
 set -euo pipefail
 
 STATUS_ONLY=0

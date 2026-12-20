@@ -1,26 +1,5 @@
 #!/usr/bin/env python3
-"""
-Constitution-style extraction (OmniReflect / Reflexion-inspired).
-
-Scans every STM file for `## User Feedback`, `## Lessons Learned` and
-`## Decisions Made` sections, pulls out durable rules / preferences
-expressed there, and consolidates into `long-term-memory/rules.md` —
-a single index meant to be read at the start of every work loop.
-
-Heuristics for what counts as a "rule":
-  - Imperative voice (don't / always / never / 要 / 不要 / 必須 / 避免)
-  - Explicit user correction patterns ("Leo 改成 X" / "Leo 要求 Y" / "Leo 否決 Z")
-
-Categorization is heuristic and overlap-tolerant.
-Idempotent. Output is auto-generated; do not edit by hand.
-
-ADAPT PER INSTANCE: extend CATEGORIES with your domain's rule themes;
-generic engineering categories ship by default.
-
-Usage:
-  python3 scripts/extract-rules.py            # write LTM file
-  python3 scripts/extract-rules.py --print    # stdout only
-"""
+"""Extract durable user rules from STM sections into `long-term-memory/rules.md` (idempotent)."""
 from __future__ import annotations
 
 import argparse

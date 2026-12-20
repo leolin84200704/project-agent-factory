@@ -1,9 +1,7 @@
 # 自我提升系統 — dream、蒸餾、瘦身與兩個工廠的分工
 
-> 這份文件回答三件事。每個 agent 每天晚上在做什麼；一條教訓怎麼從一次 session 走到正典規則；
-> `project-agent-factory` 和 `personal-agent-factory` 為什麼是兩個 repo、各自負責什麼。
-> 要改 dream 流程本身，讀 `framework/scripts/dream.md`；要改教訓怎麼回流，讀兩個 repo 各自的
-> `CONTRIBUTING.md`。這份只講整體怎麼運作、以及為什麼這樣設計。
+> 這份文件說明夜間 dream、教訓回流、週體檢與兩個工廠的分工。
+> 要改 dream 流程本身，讀 `tools/dream/base_prompt.md` 與 `tools/dream/dream_engine.py`（入口：`paf dream`）；要改教訓回流，讀 `tools/propose-lesson/propose_lesson.py` 與兩倉的 `CONTRIBUTING.md`。
 
 ## 一、一句話的全貌
 
@@ -82,7 +80,7 @@ ingest 狀態只存在磁碟上，不在 git 裡。所以節奏負責**偵測**�
 
 ## 四、Dream 的六個 phase
 
-樣板在 `framework/scripts/dream.md`，每個 instance 複製後改參數。以下是流程和每一步存在的理由。
+共享指令模板在 `tools/dream/base_prompt.md`，統一由 `paf dream`（`tools/dream/dream_engine.py`）搭配各 instance 的 `.agent-factory/instance.json` `dream` 區塊執行，instance 不再複製 dream prompt 副本。以下是流程與每一步的判準。
 
 ### Phase 0 — 先對 ground truth 校正
 
@@ -255,42 +253,25 @@ plist 檔案不是執行中的工作，空輸出不是空結果，token 存在�
 沒有 Bash、沒有 MCP、工具按路徑限定在一個拋棄式 worktree 內、環境變數裡的推播 token 和
 共識簽章金鑰都被清掉。所有 GitHub 的寫入動作都在 Python 這一側，不在模型 turn 裡。
 
-## 八、現在的狀態
+## 八、檢視即時排程與健康度
 
-跑著的排程（這台機器，2026-12-13）：
+不要在文件裡維護靜態排程清單。要查本機排程、outbox 積壓、雙 harness 漂移與各 repo 狀態，直接執行即時工具：
 
-- `com.general-personal-agent.dream` — 03:00，72 小時節流
-- `com.industry-intel-code-agent.dream` / `.weekly` — 18:30 / 週日 11:00
-- `com.job-applier-code-agent.dream` / `.weekly`
-- `com.personal-agent-factory.lesson-consolidator` — 週日 09:00
-- `com.project-agent-factory.fleet-report` — 週日 12:00
-
-沒跑的：**共識 watcher（`paf watch-prs`）在這台機器上沒有排程**。
-它是 19 個 PR 沒人讀的另一半原因（另一半是缺共識 marker，已修）。
-整併器每次跑完都會檢查這件事，缺了就把該次 run 報成失敗而不是靜默成功。
-要裝的話跑 `paf install-watcher --workspace ~/personal_project`；
-不裝的話，整併 PR 每週會開出來，但要人工驅動共識。
-
-量測得到、還沒處理的：
-
-- 九筆 instance manifest 的 `lessonsLearned[]` 標著 `promotedToPattern: false`，
-  但內容其實都已經在 `PATTERNS.md` 裡，最舊一筆 2026-04-27。
-  `pattern-audit` 會一直重複標記它們。該由各自的 dream 翻（CORE 第 4 條，不寫別的 agent 的記憶）。
-- `nap` 和 `photo-farm-agent` 宣告了 dream pipeline，但本機看不到任何 dream log。
-- `vibrant-america-working-agent` 的本機 checkout 落後 1,292 個 commit、358 個檔案未提交。
-- writing-voice 的基準凍結在 2026-11-11 那次量測。重量需要的語料在公司那台 Mac。
+- 本機基礎設施與排程：`paf sync --check`
+- 全艦隊體檢與 bloat 偵測：`paf audit` 或 `python3 framework/scripts/fleet-bloat-report.py`
 
 ## 九、要改這套系統的時候
 
 | 想改什麼 | 改哪裡 |
 |---|---|
-| dream 的 phase 或操作 | `$FACTORY/framework/scripts/dream.md`（樣板），然後各 instance 自己的副本 |
-| 分數公式、半衰期、封存門檻 | `$FACTORY/framework/scripts/memory_scoring.py`（正典實作，instance 用 symlink 或 wrapper） |
-| 工程紀律的新教訓 | `$FACTORY/framework/ENGINEERING-LESSONS.md`，開 `lesson/{instance}/{slug}` PR |
-| agent 設計的新教訓 | `personal-agent-factory/lessons-inbox/`，不要碰 `PATTERNS.md` 的編號 |
-| 體檢報告量什麼 | `$FACTORY/framework/scripts/fleet-bloat-report.py`，記得加對應的測試 |
+| dream 的 phase、節流或執行引擎 | `$FACTORY/tools/dream/base_prompt.md` 與 `tools/dream/dream_engine.py`（入口：`paf dream`） |
+| 跨倉教訓提交流程與離線 outbox | `$FACTORY/tools/propose-lesson/propose_lesson.py`（入口：`paf propose-lesson`） |
+| 分數公式、半衰期、封存門檻 | `$FACTORY/framework/scripts/memory_scoring.py`（正典實作，入口：`paf score`） |
+| 工程紀律的新教訓 | `$FACTORY/lessons-inbox/`（由 `paf propose-lesson --kind runtime-rule` 送 PR）或 `framework/ENGINEERING-LESSONS.md` |
+| agent 設計的新教訓 | `personal-agent-factory/lessons-inbox/`（由 `paf propose-lesson --kind scaffold-pattern` 送 PR，不直接碰 `PATTERNS.md` 編號） |
+| 體檢報告量什麼 | `$FACTORY/framework/scripts/fleet-bloat-report.py`（對應測試：`test_fleet_bloat_report.py`） |
 | 整併器的行為 | `personal-agent-factory/scripts/consolidate-lessons.py` |
-| 規則的強制層級 | `$FACTORY/framework/ENFORCEMENT-LADDER.md`，7 階由強到弱，寫成文件是最弱的第 7 階 |
+| 規則的強制層級 | `$FACTORY/framework/ENFORCEMENT-LADDER.md`（7 階由強到弱，純文件是最弱的第 7 階） |
 
 最後一條最常被忽略：把一條規則寫進文件，是強制階梯的**最低**一階。
 真正會被遵守的是能在使用點攔下來的東西——hook、CI 斷言、型別、啟動時失敗。

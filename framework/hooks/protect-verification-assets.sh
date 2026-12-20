@@ -1,14 +1,5 @@
 #!/bin/bash
-# PreToolUse guard for human-only files and verification assets (eval tasks, hooks, githooks, graders).
-#
-# Policy:
-# 1. HUMAN-ONLY FILES (`human_only_files` in `.agent-verify.json`, such as L0 `CORE.md`):
-#    Unconditionally hard-blocked (exit 2, no retry marker) in both interactive and autonomous
-#    sessions. Only the repository owner may edit these files directly outside agent tools.
-# 2. VERIFICATION ASSETS:
-#    Adding a new asset is free. Modifying an existing asset pauses once per session+file (exit 2)
-#    and requires explicit human approval before retrying. Under PAF_AUTONOMOUS=1, modifying
-#    existing verification assets is hard-blocked.
+# PreToolUse guard: hard-block `human_only_files`; pause once per session+file on existing verification assets (hard-blocked under PAF_AUTONOMOUS=1).
 
 INPUT=$(cat)
 FILE=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // .tool_input.notebook_path // empty')
