@@ -2035,6 +2035,7 @@ def cmd_post_consensus(args: argparse.Namespace) -> int:
 
 
 def cmd_ship(args: argparse.Namespace) -> int:
+    _apply_author_max_turns(args)
     repo = args.repo.expanduser().resolve()
     try:
         cfg = _load_verify_config(repo)
@@ -2451,7 +2452,15 @@ def cmd_ship(args: argparse.Namespace) -> int:
     )
 
 
+def _apply_author_max_turns(args: argparse.Namespace) -> None:
+    # read by paf_watcher.run_claude_author_turn for every author session this command starts
+    n = getattr(args, "author_max_turns", None)
+    if n is not None and n > 0:
+        os.environ["PAF_AUTHOR_MAX_TURNS"] = str(n)
+
+
 def cmd_drive_consensus(args: argparse.Namespace) -> int:
+    _apply_author_max_turns(args)
     repo = args.repo.expanduser().resolve()
     if not _validate_claimed_family(args.author_family, "drive-consensus"):
         return 2
@@ -2902,6 +2911,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_ship.add_argument("--max-rounds", type=int, default=None)
     s_ship.add_argument("--review-timeout", type=int, default=1320)
     s_ship.add_argument("--author-timeout", type=int, default=1200)
+    s_ship.add_argument("--author-max-turns", type=int, default=None)
     s_ship.add_argument("--allow-same-family-fallback", action="store_true")
     s_ship.add_argument("--approved-main", action="store_true")
     s_ship.add_argument(
@@ -2931,6 +2941,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_drv.add_argument("--max-rounds", type=int, default=None)
     s_drv.add_argument("--review-timeout", type=int, default=1320)
     s_drv.add_argument("--author-timeout", type=int, default=1200)
+    s_drv.add_argument("--author-max-turns", type=int, default=None)
     s_drv.add_argument("--allow-same-family-fallback", action="store_true")
     s_drv.add_argument("--approved-main", action="store_true")
     s_drv.add_argument("--approved-governance", action="store_true")

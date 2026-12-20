@@ -231,6 +231,48 @@ def check_pr_description_in_prompts() -> int:
     return failures
 
 
+def check_author_max_turns() -> int:
+    """The claude author's turn cap comes from PAF_AUTHOR_MAX_TURNS (default 45), and a capped session says so."""
+    sys.path.insert(0, str(REPO_ROOT / "framework" / "scripts"))
+    import paf_watcher  # type: ignore
+    from unittest import mock
+
+    failures = 0
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        seen.append(list(cmd))
+        out = json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True, "session_id": "s1"})
+        return subprocess.CompletedProcess(cmd, 1, stdout=out, stderr="")
+
+    wt = _mkdtemp("paf-author-turns-")
+    old = os.environ.pop("PAF_AUTHOR_MAX_TURNS", None)
+    try:
+        for env, want in ((None, "45"), ("120", "120"), ("zero", "45"), ("0", "45")):
+            if env is None:
+                os.environ.pop("PAF_AUTHOR_MAX_TURNS", None)
+            else:
+                os.environ["PAF_AUTHOR_MAX_TURNS"] = env
+            err = ""
+            with mock.patch.object(paf_watcher.subprocess, "run", fake_run), \
+                    mock.patch.object(paf_watcher, "_ensure_executable_binary", lambda b, n: b):
+                try:
+                    paf_watcher.run_claude_author_turn(claude_bin="claude", worktree=wt, prompt="p")
+                except Exception as exc:
+                    err = str(exc)
+            got = seen[-1][seen[-1].index("--max-turns") + 1]
+            if got != want or f"turn cap ({want})" not in err or "PAF_AUTHOR_MAX_TURNS" not in err:
+                print(f"FAIL author max turns env={env!r}: got {got!r} err={err[:120]!r}")
+                failures += 1
+    finally:
+        os.environ.pop("PAF_AUTHOR_MAX_TURNS", None)
+        if old is not None:
+            os.environ["PAF_AUTHOR_MAX_TURNS"] = old
+    if not failures:
+        print("PASS author turn cap follows PAF_AUTHOR_MAX_TURNS and a capped session names the cap")
+    return failures
+
+
 def check_review_timeout_defaults() -> int:
     """Review timeout defaults are 1320 s everywhere and the claim TTL outlives them."""
     import inspect
@@ -2118,6 +2160,7 @@ print(json.dumps({{"status": "DONE", "conversation_id": "", "structured_output":
 
     failures += check_key_shield_modes()
     failures += check_review_timeout_defaults()
+    failures += check_author_max_turns()
     failures += check_pr_description_in_prompts()
 
     return 1 if failures else 0

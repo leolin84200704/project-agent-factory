@@ -1523,6 +1523,20 @@ def run_agy_author_turn(
     return res
 
 
+AUTHOR_MAX_TURNS_DEFAULT = 45
+
+
+def _author_max_turns() -> int:
+    """Turn cap for one claude author session; PAF_AUTHOR_MAX_TURNS overrides the default. A review with many
+    blocking items needs more turns than one with a few, and a capped session exits without pushing anything."""
+    raw = os.environ.get("PAF_AUTHOR_MAX_TURNS", "").strip()
+    try:
+        val = int(raw)
+    except ValueError:
+        return AUTHOR_MAX_TURNS_DEFAULT
+    return val if val > 0 else AUTHOR_MAX_TURNS_DEFAULT
+
+
 def run_claude_author_turn(
     *,
     claude_bin: str,
@@ -1537,6 +1551,7 @@ def run_claude_author_turn(
 ) -> dict[str, Any]:
     allow_rules, settings_json = _build_claude_confinement_settings(worktree, key_file, allow_write=True)
     exec_claude = _ensure_executable_binary(claude_bin, "claude")
+    max_turns = _author_max_turns()
     cmd = [
         exec_claude,
         "-p",
@@ -1557,7 +1572,7 @@ def run_claude_author_turn(
         "--strict-mcp-config",
         "--disable-slash-commands",
         "--max-turns",
-        "45",
+        str(max_turns),
     ]
     if resume_session_id:
         cmd.extend(["--resume", resume_session_id])
@@ -1582,6 +1597,15 @@ def run_claude_author_turn(
     except subprocess.TimeoutExpired as exc:
         raise ReviewerOutageError(f"claude author session timed out after {timeout_sec}s") from exc
     if proc.returncode != 0:
+        try:
+            subtype = str(_parse_last_json_dict(proc.stdout).get("subtype") or "")
+        except Exception:
+            subtype = ""
+        if subtype == "error_max_turns":
+            raise RuntimeError(
+                f"claude author session stopped at its turn cap ({max_turns}) before finishing; "
+                "nothing was pushed. Raise it with --author-max-turns or PAF_AUTHOR_MAX_TURNS and run again."
+            )
         _raise_for_reviewer_exit("claude", proc)
     envelope = _parse_last_json_dict(proc.stdout)
     if envelope.get("is_error") is True:
