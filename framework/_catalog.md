@@ -8,6 +8,7 @@
 | Name | Version | Reversibility | Entrypoint | Trigger | Used By |
 |---|---|---|---|---|---|
 | `bootstrap-budget` | `1.1.0` | `reversible` | `framework/checks/bootstrap_budget.py` | paf verify lint and CI gate | paf verify, GitHub Actions CI, fleet-bloat-report |
+| `dream` | `1.0.0` | `semi-reversible` | `tools/dream/dream_engine.py` | nightly or manual instance memory consolidation via paf dream | paf dream CLI, instance launchd dream schedules |
 | `dune-lint` | `1.0.0` | `reversible` | `framework/checks/dune_lint.py` | paf verify pre-push and CI gate | paf verify, paf lint-code, GitHub Actions CI |
 | `factcheck` | `2.0.0` | `reversible` | `framework/scripts/factcheck.py` | paf factcheck --tier low\|standard\|high | paf factcheck, require-factcheck-receipt.sh hook |
 | `fleet-bloat-report` | `1.0.0` | `reversible` | `framework/scripts/fleet-bloat-report.py` | weekly Sunday 12:00 launchd schedule or manual CLI run | weekly fleet health launchd job, Leo maintenance reviews |
@@ -16,6 +17,7 @@
 | `manifest-validator` | `1.0.0` | `reversible` | `framework/checks/validate_manifests.py` | paf verify lint and CI gate | paf verify, GitHub Actions CI |
 | `memory-scoring` | `2.0.0` | `semi-reversible` | `framework/scripts/memory_scoring.py` | paf score and nightly dream Phase 4 | paf score, nightly dream pipelines, all memory-agent and code-agent instances |
 | `model-router` | `1.1.0` | `reversible` | `framework/scripts/model_router.py` | paf select-model and every paf_watcher consensus round | paf select-model, paf_watcher.py, factcheck.py |
+| `propose-lesson` | `1.0.0` | `semi-reversible` | `tools/propose-lesson/propose_lesson.py` | proposing a universal lesson from any agent instance via paf propose-lesson | paf propose-lesson CLI, paf dream consolidation runs |
 
 ## Skills (`skills/*/SKILL.md`)
 

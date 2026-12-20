@@ -55,6 +55,7 @@ TIER_NAMES = {
 LTM_FIXED_RECENCY = 0.99
 NORMALIZATION = 8.0
 URGENCY_BOOST_PER_LEVEL = 0.15
+STALE_TEMPORAL_FACTOR = 0.25
 DEFAULT_MAX_KEYWORD_DF = 0.20
 DEFAULT_LINK_BOOST_CAP = 20
 DEFAULT_MAX_JOURNAL_INDEX_ENTRIES = 50
@@ -602,6 +603,55 @@ def to_date(val: Any) -> date:
     return date.today()
 
 
+def parse_optional_iso_date(val: Any) -> date | None:
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    if isinstance(val, str):
+        m = re.match(r"^\s*(\d{4}-\d{2}-\d{2})\b", val)
+        if m:
+            try:
+                return date.fromisoformat(m.group(1))
+            except ValueError:
+                return None
+    return None
+
+
+def temporal_status(meta: dict[str, Any], today: date) -> tuple[str | None, str | None]:
+    """Evaluate bi-temporal L3 validity without mutating history.
+
+    Returns `("superseded", target)` when `superseded_by` is populated,
+    `("expired", iso_date)` when `valid_until` precedes `today`, or `(None, None)`.
+    """
+    sup = meta.get("superseded_by")
+    if isinstance(sup, str) and sup.strip():
+        return "superseded", sup.strip()
+    vu = parse_optional_iso_date(meta.get("valid_until"))
+    if vu is not None and vu < today:
+        return "expired", vu.isoformat()
+    return None, None
+
+
+def format_one_line(meta: dict[str, Any], today: date) -> str:
+    base = meta.get("hook") or meta.get("summary") or meta.get("title") or ""
+    t_kind, t_val = temporal_status(meta, today)
+    if t_kind == "superseded" and t_val:
+        prefix = f"[SUPERSEDED -> {clamp_cell(t_val, 40)}] "
+        return clamp_cell(prefix + clamp_cell(base, MAX_SUMMARY_CHARS))
+    if t_kind == "expired" and t_val:
+        prefix = f"[EXPIRED {t_val}] "
+        return clamp_cell(prefix + clamp_cell(base, MAX_SUMMARY_CHARS))
+    return clamp_cell(base)
+
+
+def format_status(meta: dict[str, Any], today: date, default_status: str = "") -> str:
+    t_kind, _ = temporal_status(meta, today)
+    if t_kind is not None:
+        return t_kind
+    return clamp_status(meta.get("status", default_status))
+
+
 def load_instance_config(agent_root: Path) -> dict[str, Any]:
     cfg_path = agent_root / ".agent-factory" / "instance.json"
     raw_cfg: dict[str, Any] = {}
@@ -729,9 +779,11 @@ def score_file(
     except (TypeError, ValueError):
         urgency = 1
     urgency_boost = 1.0 + URGENCY_BOOST_PER_LEVEL * (urgency - 1)
+    t_kind, _ = temporal_status(meta, today)
+    temporal_factor = STALE_TEMPORAL_FACTOR if t_kind is not None else 1.0
 
     return (
-        round((base_weight * recency * boost * urgency_boost) / NORMALIZATION, 4),
+        round((base_weight * recency * boost * urgency_boost * temporal_factor) / NORMALIZATION, 4),
         days_since,
     )
 
@@ -1035,7 +1087,9 @@ def run_for_agent(agent_root: Path, write: bool = True) -> dict[str, Any]:
                 )
                 recency = math.exp(-days / float(cfg["half_life"].get(tier, 30)))
                 boost = 1.0 + 0.1 * min(incoming.get(key_id, 0), cfg["link_boost_cap"])
-                score = round((bw * recency * boost) / NORMALIZATION, 2)
+                t_kind, _ = temporal_status(meta, today)
+                temporal_factor = STALE_TEMPORAL_FACTOR if t_kind is not None else 1.0
+                score = round((bw * recency * boost * temporal_factor) / NORMALIZATION, 2)
                 if write and abs(stored_score - score) > 0.001:
                     update_frontmatter_fields(f, {"score": f"{score:.2f}"}, list_style="flow")
             else:
@@ -1051,9 +1105,7 @@ def run_for_agent(agent_root: Path, write: bool = True) -> dict[str, Any]:
         scored.sort(key=lambda row: row[0], reverse=True)
 
         if write and tier_dirs[tier].is_dir():
-            one_line_for = lambda m: clamp_cell(
-                m.get("hook") or m.get("summary") or m.get("title") or ""
-            )
+            one_line_for = lambda m: format_one_line(m, today)
             if style == "personal":
                 lines = [
                     "---",
@@ -1071,7 +1123,7 @@ def run_for_agent(agent_root: Path, write: bool = True) -> dict[str, Any]:
                         lines.append(
                             f"| {name} | {sc:.2f} | {clamp_cell(meta.get('category', ''), 24)} | "
                             f"{clamp_cell(meta.get('deadline', '-'), 24)} | "
-                            f"{clamp_status(meta.get('status', ''))} | {one_line_for(meta)} |"
+                            f"{format_status(meta, today, '')} | {one_line_for(meta)} |"
                         )
                 else:
                     lines += [
@@ -1117,7 +1169,7 @@ def run_for_agent(agent_root: Path, write: bool = True) -> dict[str, Any]:
                         lines.append(
                             f"| {sc:.2f} | {fid} | {one_line_for(meta)} | "
                             f"{clamp_cell(tag_str, 60)} | "
-                            f"{clamp_status(meta.get('status', 'active'))} | "
+                            f"{format_status(meta, today, 'active')} | "
                             f"{clamp_cell(meta.get('category', 'technical'), 24)} | "
                             f"{clamp_cell(meta.get('updated', ''), 16)} |"
                         )

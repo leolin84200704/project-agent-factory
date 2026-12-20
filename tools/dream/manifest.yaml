@@ -1,0 +1,18 @@
+name: dream
+description: Unified incremental 6-phase memory consolidation engine executed via paf dream across personal and engineering agent instances.
+version: 1.0.0
+owner: project-agent-factory
+trigger: nightly or manual instance memory consolidation via paf dream
+entrypoint: tools/dream/dream_engine.py
+tests:
+  - tools/dream/test_dream_engine.py
+inputs:
+  - target instance directory with .agent-factory/instance.json
+  - STM, LTM, archive, and journal markdown files
+outputs:
+  - distilled LTM/STM updates, rebuilt L2 _index.md files, dream log, and heartbeat JSON
+used_by:
+  - paf dream CLI
+  - instance launchd dream schedules
+reversibility: semi-reversible
+limitations: Requires claude CLI on PATH for Phases 1-3; dry-run and Phase 4 scoring run deterministically without LLM calls.

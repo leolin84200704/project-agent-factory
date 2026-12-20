@@ -19,6 +19,8 @@ Commands:
   paf select-model     Assess task/PR complexity and select optimal Gemini 4 / Claude 5 models & efforts per role
   paf factcheck        Run every claim's command, optionally dual-model verify, and write a receipt (framework/FACT-CHECK.md)
   paf tests-fail-on-base  Prove new/modified tests fail on the base commit and pass on head
+  paf dream            Run unified 6-phase incremental memory consolidation for an agent instance
+  paf propose-lesson   Submit a cross-instance lesson via an ephemeral worktree PR (or offline outbox)
   paf audit            Audit agent/product repos for manifest, `.agent-verify.json`, script drift, and index bloat
   paf garden           Run codebase hygiene checks (dune_lint, stale merged branches, unmerged proposals)
 """
@@ -47,6 +49,8 @@ PAF_WATCHER_PATH = FACTORY_ROOT / "framework" / "scripts" / "paf_watcher.py"
 MODEL_ROUTER_PATH = FACTORY_ROOT / "framework" / "scripts" / "model_router.py"
 FACTCHECK_PATH = FACTORY_ROOT / "framework" / "scripts" / "factcheck.py"
 TESTS_FAIL_ON_BASE_PATH = FACTORY_ROOT / "framework" / "scripts" / "tests_fail_on_base.py"
+DREAM_ENGINE_PATH = FACTORY_ROOT / "tools" / "dream" / "dream_engine.py"
+PROPOSE_LESSON_PATH = FACTORY_ROOT / "tools" / "propose-lesson" / "propose_lesson.py"
 DUNE_LINT_PATH = FACTORY_ROOT / "framework" / "checks" / "dune_lint.py"
 GIT_BIN = "/usr/bin/git" if os.path.isfile("/usr/bin/git") else "git"
 RESTRICTED_PRIVATE_REPO = "mind" + "-" + "state"
@@ -3016,6 +3020,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="prove new/modified tests fail on the base commit and pass on head",
         add_help=False,
     )
+    sub.add_parser(
+        "dream",
+        help="run unified incremental 6-phase memory consolidation for an instance",
+        add_help=False,
+    )
+    sub.add_parser(
+        "propose-lesson",
+        help="submit a cross-instance lesson via ephemeral worktree PR or offline outbox",
+        add_help=False,
+    )
 
     s_aud = sub.add_parser("audit", help="audit agent and product repos across workspace")
     s_aud.add_argument(
@@ -3041,6 +3055,10 @@ def main(argv: list[str] | None = None) -> int:
         return int(_load_module("factcheck", FACTCHECK_PATH).main(raw[1:]))
     if raw and raw[0] == "tests-fail-on-base":
         return int(_load_module("tests_fail_on_base", TESTS_FAIL_ON_BASE_PATH).main(raw[1:]))
+    if raw and raw[0] == "dream":
+        return int(_load_module("dream_engine", DREAM_ENGINE_PATH).main(raw[1:]))
+    if raw and raw[0] == "propose-lesson":
+        return int(_load_module("propose_lesson", PROPOSE_LESSON_PATH).main(raw[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args))

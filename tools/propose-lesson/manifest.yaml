@@ -1,0 +1,17 @@
+name: propose-lesson
+description: Submit cross-instance runtime rules or scaffold patterns via ephemeral git worktrees with provenance checks and offline outbox queuing.
+version: 1.0.0
+owner: project-agent-factory
+trigger: proposing a universal lesson from any agent instance via paf propose-lesson
+entrypoint: tools/propose-lesson/propose_lesson.py
+tests:
+  - tools/propose-lesson/test_propose_lesson.py
+inputs:
+  - lesson kind (runtime-rule or scaffold-pattern), instance code, slug, dated source, untrusted flag, and markdown body
+outputs:
+  - position-free lessons-inbox PR on lesson/{instance}/{slug} or queued record in ~/.local/state/paf/outbox/
+used_by:
+  - paf propose-lesson CLI
+  - paf dream consolidation runs
+reversibility: semi-reversible
+limitations: Refuses CORE.md targets and duplicate remote branches; queues locally (exit 3) when offline or gh fails.
