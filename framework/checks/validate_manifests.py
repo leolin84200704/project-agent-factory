@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""Validate Mets-style tool manifests (`tools/*/manifest.yaml`) and skill frontmatter
+(`skills/*/SKILL.md`), and verify or regenerate the auto-generated `framework/_catalog.md`.
+
+Uses Python stdlib only so CI runs hermetically without third-party YAML packages.
+
+Usage:
+  python3 framework/checks/validate_manifests.py --repo . --check-catalog
+  python3 framework/checks/validate_manifests.py --repo . --write-catalog
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+SEMVER_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
+ALLOWED_REVERSIBILITY = ("reversible", "semi-reversible", "irreversible")
+KEY_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(?:\s*(.*))?$")
+
+COMMON_STRING_FIELDS = ("name", "description", "version", "owner", "reversibility")
+COMMON_LIST_FIELDS = ("inputs", "outputs", "used_by")
+COMMON_STR_OR_LIST_FIELDS = ("trigger", "limitations")
+
+
+class ManifestParseError(ValueError):
+    """Raised when a YAML manifest or frontmatter block is structurally invalid."""
+
+
+def _unquote(raw: str) -> str:
+    s = raw.strip()
+    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")):
+        inner = s[1:-1]
+        if s[0] == '"':
+            inner = inner.replace('\\"', '"').replace("\\\\", "\\")
+        return inner
+    return s
+
+
+def _parse_inline_list(raw: str, line_no: int) -> list[str]:
+    inner = raw.strip()[1:-1].strip()
+    if not inner:
+        return []
+    items: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for ch in inner:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\" and quote == '"':
+            buf.append(ch)
+            escaped = True
+            continue
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch == ",":
+            token = _unquote("".join(buf))
+            if token:
+                items.append(token)
+            buf = []
+            continue
+        buf.append(ch)
+    if quote is not None:
+        raise ManifestParseError(f"line {line_no}: unterminated quote in inline list")
+    tail = _unquote("".join(buf))
+    if tail:
+        items.append(tail)
+    return items
+
+
+def parse_simple_yaml(text: str) -> dict[str, Any]:
+    """Parse flat key-value YAML with lists and block scalars, failing loud on broken indentation."""
+    lines = text.splitlines()
+    data: dict[str, Any] = {}
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        raw = lines[i]
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        if raw[0].isspace():
+            raise ManifestParseError(f"line {i + 1}: unexpected indentation '{raw}'")
+        m = KEY_LINE_RE.match(raw)
+        if not m:
+            raise ManifestParseError(f"line {i + 1}: invalid YAML key syntax '{raw}'")
+        key = m.group(1)
+        val_raw = (m.group(2) or "").strip()
+        if key in data:
+            raise ManifestParseError(f"line {i + 1}: duplicate key '{key}'")
+
+        if val_raw in ("|", ">", "|-", ">-"):
+            i += 1
+            block_lines: list[str] = []
+            block_indent: int | None = None
+            while i < n:
+                nxt = lines[i]
+                if not nxt.strip():
+                    block_lines.append("")
+                    i += 1
+                    continue
+                indent = len(nxt) - len(nxt.lstrip(" "))
+                if indent == 0:
+                    break
+                if block_indent is None:
+                    block_indent = indent
+                if indent < block_indent:
+                    raise ManifestParseError(f"line {i + 1}: inconsistent block scalar indentation")
+                block_lines.append(nxt[block_indent:])
+                i += 1
+            joined = "\n".join(block_lines).strip()
+            data[key] = joined
+            continue
+
+        if val_raw == "":
+            i += 1
+            items: list[str] = []
+            list_indent: int | None = None
+            while i < n:
+                nxt = lines[i]
+                if not nxt.strip() or nxt.strip().startswith("#"):
+                    i += 1
+                    continue
+                indent = len(nxt) - len(nxt.lstrip(" "))
+                if indent == 0:
+                    break
+                if list_indent is None:
+                    list_indent = indent
+                if indent != list_indent:
+                    raise ManifestParseError(f"line {i + 1}: inconsistent list indentation under '{key}'")
+                item_text = nxt.strip()
+                if not item_text.startswith("- "):
+                    raise ManifestParseError(
+                        f"line {i + 1}: expected '- <item>' list entry under '{key}', got '{item_text}'"
+                    )
+                items.append(_unquote(item_text[2:]))
+                i += 1
+            data[key] = items
+            continue
+
+        # Reject nested indented lines immediately following a scalar value (broken YAML shape).
+        if val_raw.startswith("["):
+            if not val_raw.endswith("]"):
+                raise ManifestParseError(f"line {i + 1}: unterminated inline list under '{key}'")
+            data[key] = _parse_inline_list(val_raw, i + 1)
+        else:
+            data[key] = _unquote(val_raw)
+        i += 1
+        while i < n and (not lines[i].strip() or lines[i].strip().startswith("#")):
+            i += 1
+        if i < n and lines[i][0].isspace():
+            raise ManifestParseError(
+                f"line {i + 1}: unexpected indented content after scalar value for '{key}'"
+            )
+
+    return data
+
+
+def extract_frontmatter(markdown_text: str) -> dict[str, Any]:
+    lines = markdown_text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise ManifestParseError("SKILL.md must begin with a '---' YAML frontmatter fence on line 1")
+    end_idx = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        raise ManifestParseError("SKILL.md frontmatter is missing a closing '---' fence")
+    return parse_simple_yaml("\n".join(lines[1:end_idx]))
+
+
+def tracked_files(repo: Path) -> set[str]:
+    if not (repo / ".git").exists():
+        return set()
+    res = subprocess.run(
+        ["git", "-C", str(repo), "ls-files"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return {line.strip() for line in res.stdout.splitlines() if line.strip()}
+
+
+def _as_nonempty_list(val: Any) -> list[str] | None:
+    if isinstance(val, list) and val and all(isinstance(x, str) and x.strip() for x in val):
+        return [x.strip() for x in val]
+    return None
+
+
+def _as_str_or_list(val: Any) -> list[str] | None:
+    if isinstance(val, str) and val.strip():
+        return [val.strip()]
+    return _as_nonempty_list(val)
+
+
+def validate_entry(
+    kind: str,
+    rel_manifest: str,
+    parent_dir_name: str,
+    meta: dict[str, Any],
+    repo: Path,
+    tracked: set[str],
+    errors: list[str],
+) -> dict[str, Any] | None:
+    local_errors: list[str] = []
+
+    for field in COMMON_STRING_FIELDS:
+        val = meta.get(field)
+        if not isinstance(val, str) or not val.strip():
+            local_errors.append(f"{rel_manifest}: missing or empty string field '{field}'")
+
+    name = str(meta.get("name") or "").strip()
+    if name and name != parent_dir_name:
+        local_errors.append(
+            f"{rel_manifest}: name '{name}' must match directory name '{parent_dir_name}'"
+        )
+
+    desc = str(meta.get("description") or "").strip()
+    if len(desc) > 360:
+        local_errors.append(f"{rel_manifest}: description length {len(desc)} exceeds 360 chars")
+
+    version = str(meta.get("version") or "").strip()
+    if version and not SEMVER_RE.match(version):
+        local_errors.append(f"{rel_manifest}: version '{version}' must match X.Y or X.Y.Z")
+
+    rev = str(meta.get("reversibility") or "").strip()
+    if rev and rev not in ALLOWED_REVERSIBILITY:
+        local_errors.append(
+            f"{rel_manifest}: reversibility '{rev}' must be one of {', '.join(ALLOWED_REVERSIBILITY)}"
+        )
+
+    for field in COMMON_LIST_FIELDS:
+        if _as_nonempty_list(meta.get(field)) is None:
+            local_errors.append(f"{rel_manifest}: '{field}' must be a non-empty list of strings")
+
+    for field in COMMON_STR_OR_LIST_FIELDS:
+        if _as_str_or_list(meta.get(field)) is None:
+            local_errors.append(f"{rel_manifest}: '{field}' must be a non-empty string or list")
+
+    entrypoint = ""
+    if kind == "tool":
+        ep = meta.get("entrypoint")
+        if not isinstance(ep, str) or not ep.strip():
+            local_errors.append(f"{rel_manifest}: tool manifest requires non-empty 'entrypoint'")
+        else:
+            entrypoint = ep.strip()
+            ep_path = repo / entrypoint
+            if not ep_path.is_file():
+                local_errors.append(f"{rel_manifest}: entrypoint '{entrypoint}' does not exist")
+            elif tracked and entrypoint not in tracked:
+                local_errors.append(f"{rel_manifest}: entrypoint '{entrypoint}' is not git-tracked")
+
+        tests = _as_nonempty_list(meta.get("tests"))
+        if tests is None:
+            local_errors.append(f"{rel_manifest}: tool manifest requires non-empty 'tests' list")
+        else:
+            for t in tests:
+                t_path = repo / t
+                if not t_path.is_file():
+                    local_errors.append(f"{rel_manifest}: declared test '{t}' does not exist")
+                elif tracked and t not in tracked:
+                    local_errors.append(f"{rel_manifest}: declared test '{t}' is not git-tracked")
+    else:
+        entrypoint = rel_manifest
+
+    if local_errors:
+        errors.extend(local_errors)
+        return None
+
+    return {
+        "kind": kind,
+        "name": name,
+        "version": version,
+        "reversibility": rev,
+        "trigger": "; ".join(_as_str_or_list(meta["trigger"]) or []),
+        "used_by": ", ".join(_as_nonempty_list(meta["used_by"]) or []),
+        "entrypoint": entrypoint,
+        "description": desc,
+    }
+
+
+def _escape_cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ").strip()
+
+
+def render_catalog(tools: list[dict[str, Any]], skills: list[dict[str, Any]]) -> str:
+    lines = [
+        "# Factory Tool & Skill Catalog",
+        "",
+        "<!-- Generated by framework/checks/validate_manifests.py --write-catalog; do not hand-edit. -->",
+        "",
+        "## Tools (`tools/*/manifest.yaml`)",
+        "",
+        "| Name | Version | Reversibility | Entrypoint | Trigger | Used By |",
+        "|---|---|---|---|---|---|",
+    ]
+    for item in sorted(tools, key=lambda x: x["name"]):
+        lines.append(
+            f"| `{_escape_cell(item['name'])}` | `{_escape_cell(item['version'])}` | "
+            f"`{_escape_cell(item['reversibility'])}` | `{_escape_cell(item['entrypoint'])}` | "
+            f"{_escape_cell(item['trigger'])} | {_escape_cell(item['used_by'])} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## Skills (`skills/*/SKILL.md`)",
+            "",
+            "| Name | Version | Reversibility | Doc | Trigger | Used By |",
+            "|---|---|---|---|---|---|",
+        ]
+    )
+    for item in sorted(skills, key=lambda x: x["name"]):
+        lines.append(
+            f"| `{_escape_cell(item['name'])}` | `{_escape_cell(item['version'])}` | "
+            f"`{_escape_cell(item['reversibility'])}` | `{_escape_cell(item['entrypoint'])}` | "
+            f"{_escape_cell(item['trigger'])} | {_escape_cell(item['used_by'])} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def validate_repo(repo: Path, *, check_catalog: bool, write_catalog: bool) -> int:
+    tracked = tracked_files(repo)
+    errors: list[str] = []
+    tools_dir = repo / "tools"
+    skills_dir = repo / "skills"
+
+    tools_ok: list[dict[str, Any]] = []
+    skills_ok: list[dict[str, Any]] = []
+
+    if not tools_dir.is_dir():
+        errors.append("tools/ directory is missing")
+    else:
+        tool_dirs = sorted(p for p in tools_dir.iterdir() if p.is_dir() and not p.name.startswith("."))
+        if not tool_dirs:
+            errors.append("tools/ contains zero tool directories")
+        for td in tool_dirs:
+            mf = td / "manifest.yaml"
+            rel = mf.relative_to(repo).as_posix()
+            if not mf.is_file():
+                errors.append(f"{td.relative_to(repo).as_posix()}: missing manifest.yaml")
+                continue
+            try:
+                meta = parse_simple_yaml(mf.read_text(encoding="utf-8"))
+            except (OSError, ManifestParseError) as exc:
+                errors.append(f"{rel}: {exc}")
+                continue
+            entry = validate_entry("tool", rel, td.name, meta, repo, tracked, errors)
+            if entry is not None:
+                tools_ok.append(entry)
+
+    if not skills_dir.is_dir():
+        errors.append("skills/ directory is missing")
+    else:
+        skill_dirs = sorted(p for p in skills_dir.iterdir() if p.is_dir() and not p.name.startswith("."))
+        if not skill_dirs:
+            errors.append("skills/ contains zero skill directories")
+        for sd in skill_dirs:
+            sk = sd / "SKILL.md"
+            rel = sk.relative_to(repo).as_posix()
+            if not sk.is_file():
+                errors.append(f"{sd.relative_to(repo).as_posix()}: missing SKILL.md")
+                continue
+            try:
+                meta = extract_frontmatter(sk.read_text(encoding="utf-8"))
+            except (OSError, ManifestParseError) as exc:
+                errors.append(f"{rel}: {exc}")
+                continue
+            entry = validate_entry("skill", rel, sd.name, meta, repo, tracked, errors)
+            if entry is not None:
+                skills_ok.append(entry)
+
+    catalog_path = repo / "framework" / "_catalog.md"
+    if not errors:
+        expected_catalog = render_catalog(tools_ok, skills_ok)
+        if write_catalog:
+            catalog_path.parent.mkdir(parents=True, exist_ok=True)
+            catalog_path.write_text(expected_catalog, encoding="utf-8")
+            print(f"Wrote {catalog_path} ({len(tools_ok)} tools, {len(skills_ok)} skills)")
+        elif check_catalog:
+            if not catalog_path.is_file():
+                errors.append(
+                    "framework/_catalog.md is missing; run "
+                    "`python3 framework/checks/validate_manifests.py --repo . --write-catalog`"
+                )
+            else:
+                actual = catalog_path.read_text(encoding="utf-8")
+                if actual != expected_catalog:
+                    errors.append(
+                        "framework/_catalog.md is out of sync with tools/ and skills/; run "
+                        "`python3 framework/checks/validate_manifests.py --repo . --write-catalog`"
+                    )
+
+    if errors:
+        print(f"FAILED manifest validation with {len(errors)} error(s):")
+        for err in errors:
+            print(f"  [manifest] {err}")
+        return 1
+
+    print(f"manifest validation: {len(tools_ok)} tools, {len(skills_ok)} skills — OK")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", default=".", help="repository root (default: cwd)")
+    parser.add_argument("--check-catalog", action="store_true", help="fail if framework/_catalog.md drifted")
+    parser.add_argument("--write-catalog", action="store_true", help="regenerate framework/_catalog.md")
+    args = parser.parse_args()
+    return validate_repo(
+        Path(args.repo).resolve(),
+        check_catalog=args.check_catalog,
+        write_catalog=args.write_catalog,
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

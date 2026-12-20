@@ -1,18 +1,22 @@
+---
+name: general
+description: Universal engineering triage and behavior-first implementation discipline across codebases.
+version: 1.0.0
+owner: project-agent-factory
+trigger: general engineering triage and behavior-first implementation tasks
+inputs:
+  - task request and target repository state
+outputs:
+  - scoped implementation plan and verified minimal change
+used_by:
+  - engineering agents
+reversibility: reversible
+limitations: High-level guidance; domain-specific constraints live in each workspace CLAUDE.md and framework docs.
+---
+
 # General Problem Solving Skill
 
 > Universal engineering triage and behavior-first implementation skill across domains
-
----
-
-## Metadata
-```yaml
-name: general
-type: core
-agent: general
-priority: medium
-```
-
----
 
 ## Purpose
 

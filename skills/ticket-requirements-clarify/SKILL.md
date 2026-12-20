@@ -1,6 +1,18 @@
 ---
 name: ticket-requirements-clarify
-description: Multi-round requirements clarification before coding an ambiguous ticket. Use BEFORE executing any code change when a Jira/ticket's scope, acceptance criteria, affected service, or expected behavior is unclear, under-specified, or could be interpreted multiple ways — or when the user says "幫我看這個 ticket", "需求不清", "要改什麼", or hands over a ticket without confirmed scope. Produces a structured analysis plus a ready-to-send English Jira comment drafting the open questions for the PM. Do not start writing code from this skill — its job is to remove ambiguity first.
+description: Multi-round requirements clarification before coding an ambiguous ticket, producing a structured gap analysis and draft PM questions.
+version: 1.0.0
+owner: project-agent-factory
+trigger: ambiguous ticket scope, unclear acceptance criteria, or user asks to clarify ticket requirements
+inputs:
+  - ticket text, comments, attachments, and relevant codebase context
+outputs:
+  - ambiguity breakdown and draft English Jira comment for the PM
+used_by:
+  - engineering agents
+  - work-loop Steps 2-4
+reversibility: reversible
+limitations: Drafts questions only; never posts external Jira comments without human approval.
 ---
 
 # Ticket Requirements Clarification

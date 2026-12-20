@@ -1,0 +1,19 @@
+name: harness-sync
+description: Synchronize global Claude Code and Antigravity L0 bootstrap files, SessionStart router, and CORE.md edit guards from one canonical source.
+version: 1.0.0
+owner: project-agent-factory
+trigger: manual sync or drift check via --check
+entrypoint: framework/harness/sync_harnesses.py
+tests:
+  - framework/harness/tests/test_harness_router.py
+inputs:
+  - CORE.md
+  - framework/harness/block-core-l0-edits.sh
+outputs:
+  - ~/.claude/CLAUDE.md and settings.json hooks
+  - ~/.gemini/config/plugins/personal-agent/rules/AGENTS.md and session-start-bridge.py
+used_by:
+  - Leo workstation setup
+  - fleet drift audits
+reversibility: semi-reversible
+limitations: Mutates user-level harness config files under HOME unless --check is passed.

@@ -1,7 +1,19 @@
 ---
 name: work-loop
-description: 完整的 ticket 處理工作流程（9 步：Retrieve → Analyze → Debate → Discuss → Execute → Review → Complete → Retrospective → Journal）
-trigger: "work loop {ticket_id}" or "處理 ticket {ticket_id}" or "執行 {ticket_id}"
+description: End-to-end 9-step engineering ticket workflow from retrieval and debate through execution, verification, retrospective, and journaling.
+version: 2.0.0
+owner: project-agent-factory
+trigger:
+  - work loop {ticket_id}
+  - handling a formal engineering ticket or wave task
+inputs:
+  - ticket or wave doc, target repositories, and L2 memory indexes
+outputs:
+  - verified code/PR delivery, STM update, retrospective, and session journal
+used_by:
+  - code-agent instances
+reversibility: semi-reversible
+limitations: Delegates canonical step details to framework/WORK-LOOP.md; company main merges remain gated by Leo.
 ---
 
 # Work Loop

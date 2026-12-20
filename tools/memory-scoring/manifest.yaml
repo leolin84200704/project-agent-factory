@@ -1,0 +1,19 @@
+name: memory-scoring
+description: Recompute decay scores, auto-links, and compressed L2 _index.md routing tables for agent memory repositories.
+version: 2.0.0
+owner: project-agent-factory
+trigger: paf score and nightly dream Phase 4
+entrypoint: framework/scripts/memory_scoring.py
+tests:
+  - framework/scripts/tests/memory-scoring-frontmatter.test.py
+inputs:
+  - .agent-factory/instance.json
+  - STM, LTM, archive, and journal markdown files
+outputs:
+  - regenerated L2 _index.md files and updated frontmatter scores
+used_by:
+  - paf score
+  - nightly dream pipelines
+  - all memory-agent and code-agent instances
+reversibility: semi-reversible
+limitations: Rewrites score and links frontmatter fields in place; relies on git history to revert unintended edits.
