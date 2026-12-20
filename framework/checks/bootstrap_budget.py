@@ -75,9 +75,10 @@ def check_file_limits(
             continue
         max_cjk = spec.get("max_cjk_chars")
         max_en = spec.get("max_en_words")
-        if max_cjk is None and max_en is None:
+        max_bytes = spec.get("max_bytes")
+        if max_cjk is None and max_en is None and max_bytes is None:
             problems.append(
-                f"`bootstrap.file_limits[{rel!r}]` must set `max_cjk_chars` and/or `max_en_words`"
+                f"`bootstrap.file_limits[{rel!r}]` must set `max_cjk_chars`, `max_en_words`, and/or `max_bytes`"
             )
             continue
         if max_cjk is not None and not _is_positive_int(max_cjk):
@@ -90,6 +91,11 @@ def check_file_limits(
                 f"`bootstrap.file_limits[{rel!r}].max_en_words` must be a positive integer"
             )
             continue
+        if max_bytes is not None and not _is_positive_int(max_bytes):
+            problems.append(
+                f"`bootstrap.file_limits[{rel!r}].max_bytes` must be a positive integer"
+            )
+            continue
         if rel not in tracked:
             problems.append(f"`bootstrap.file_limits` names {rel}, which git does not track")
             continue
@@ -98,33 +104,43 @@ def check_file_limits(
             problems.append(f"{rel} is tracked but missing from the working tree")
             continue
 
-        cjk_count, en_count = count_cjk_and_en(path.read_text(encoding="utf-8"))
-        print(f"file limit ({rel}): {cjk_count} CJK chars, {en_count} English words")
+        file_bytes = path.stat().st_size
+        if isinstance(max_bytes, int):
+            print(f"file limit ({rel}): {file_bytes:,} / {max_bytes:,} bytes")
+            if file_bytes > max_bytes:
+                problems.append(
+                    f"{rel} is {file_bytes:,} bytes, over the {max_bytes:,} ceiling by "
+                    f"{file_bytes - max_bytes:,}."
+                )
 
-        if isinstance(max_cjk, int) and cjk_count > max_cjk:
-            problems.append(
-                f"{rel} has {cjk_count} CJK chars, over the {max_cjk} ceiling by "
-                f"{cjk_count - max_cjk}."
-            )
-        if isinstance(max_en, int) and en_count > max_en:
-            problems.append(
-                f"{rel} has {en_count} English words, over the {max_en} ceiling by "
-                f"{en_count - max_en}."
-            )
-        # Cross-multiply `cjk/max_cjk + en/max_en <= 1` in exact integers so bilingual text
-        # cannot claim both budgets at once.
-        if (
-            isinstance(max_cjk, int)
-            and isinstance(max_en, int)
-            and cjk_count <= max_cjk
-            and en_count <= max_en
-            and (cjk_count * max_en + en_count * max_cjk > max_cjk * max_en)
-        ):
-            ratio_pct = round(((cjk_count / max_cjk) + (en_count / max_en)) * 100, 1)
-            problems.append(
-                f"{rel} combined bilingual budget is {ratio_pct}% (> 100% across "
-                f"{cjk_count}/{max_cjk} CJK chars and {en_count}/{max_en} English words)."
-            )
+        if max_cjk is not None or max_en is not None:
+            cjk_count, en_count = count_cjk_and_en(path.read_text(encoding="utf-8"))
+            print(f"file limit ({rel}): {cjk_count} CJK chars, {en_count} English words")
+
+            if isinstance(max_cjk, int) and cjk_count > max_cjk:
+                problems.append(
+                    f"{rel} has {cjk_count} CJK chars, over the {max_cjk} ceiling by "
+                    f"{cjk_count - max_cjk}."
+                )
+            if isinstance(max_en, int) and en_count > max_en:
+                problems.append(
+                    f"{rel} has {en_count} English words, over the {max_en} ceiling by "
+                    f"{en_count - max_en}."
+                )
+            # Cross-multiply `cjk/max_cjk + en/max_en <= 1` in exact integers so bilingual text
+            # cannot claim both budgets at once.
+            if (
+                isinstance(max_cjk, int)
+                and isinstance(max_en, int)
+                and cjk_count <= max_cjk
+                and en_count <= max_en
+                and (cjk_count * max_en + en_count * max_cjk > max_cjk * max_en)
+            ):
+                ratio_pct = round(((cjk_count / max_cjk) + (en_count / max_en)) * 100, 1)
+                problems.append(
+                    f"{rel} combined bilingual budget is {ratio_pct}% (> 100% across "
+                    f"{cjk_count}/{max_cjk} CJK chars and {en_count}/{max_en} English words)."
+                )
 
 
 def main() -> int:

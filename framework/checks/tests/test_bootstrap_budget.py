@@ -46,7 +46,9 @@ def clean_env() -> dict[str, str]:
 def build(root: Path, contract: dict | None, sizes: dict[str, int | str]) -> None:
     for name, spec in sizes.items():
         text = spec if isinstance(spec, str) else ("x" * spec)
-        (root / name).write_text(text, encoding="utf-8")
+        dest = root / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
     if contract is not None:
         (root / ".agent-verify.json").write_text(json.dumps(contract), encoding="utf-8")
     env = clean_env()
@@ -258,18 +260,32 @@ def main() -> int:
         },
         {"CORE.md": "ok"},
         1,
-        "must set `max_cjk_chars` and/or `max_en_words`",
+        "must set `max_cjk_chars`, `max_en_words`, and/or `max_bytes`",
+    )
+    case(
+        "per-file max_bytes passes at limit and fails when exceeded",
+        {
+            "version": 1,
+            "bootstrap": {
+                "ceiling_bytes": 5000,
+                "files": ["CORE.md", "profiles/personal.md"],
+                "file_limits": {"profiles/personal.md": {"max_bytes": 50}},
+            },
+        },
+        {"CORE.md": 10, "profiles/personal.md": 51},
+        1,
+        "over the 50 ceiling",
     )
 
     real_repo = CHECK.resolve().parent.parent.parent
     real_code, real_out = run(real_repo)
     m_real = re.search(r"file limit \(CORE\.md\): (\d+) CJK chars, (\d+) English words", real_out)
     real_counts_ok = bool(m_real) and int(m_real.group(1)) <= 200 and int(m_real.group(2)) <= 150
-    if real_code != 0 or not real_counts_ok or "OK" not in real_out:
+    if real_code != 0 or not real_counts_ok or "file limit (profiles/personal.md):" not in real_out or "OK" not in real_out:
         failures.append(f"real repository bootstrap check: exit={real_code} out={real_out!r}")
-        print(f"  FAIL  real repository CORE.md + AGENTS.md budget check — {real_out.strip()}")
+        print(f"  FAIL  real repository CORE.md + profiles budget check — {real_out.strip()}")
     else:
-        print(f"  ok    real repository CORE.md ({m_real.group(1)} CJK, {m_real.group(2)} EN) and AGENTS.md pass")
+        print(f"  ok    real repository CORE.md ({m_real.group(1)} CJK, {m_real.group(2)} EN) and profiles pass")
 
     if failures:
         print(f"\nFAILED {len(failures)} case(s):")

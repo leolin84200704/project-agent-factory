@@ -1,54 +1,49 @@
 # project-agent-factory
 
-Leo 的可攜 agent 框架：個人工作習慣（Layer 1）+ 可重用的工作方法框架（work loop、memory 分層、retrieval 協議）。任何新工作/新專案都從這裡長出一個熟悉該 domain 的 code agent。
+Leo 所有既有 Agent 的共用執行期底座：統一管理 L0 底線、個人與工程平行開機設定檔、雙 Harness 橋接、記憶瘦身與 self-improve 系統、`paf` CLI 以及安全攔截 hooks。
 
-## 分層
+> 雙工廠邊界（2026-12-19 定版）：
+> - **`project-agent-factory`（本倉）**：管理既有全部 Agent 的瘦身、開機與管理規則、self-improve 系統與執行期工具。
+> - **`personal-agent-factory`**：專責創建新 Agent 的骨架模板（`code-agent`、`memory-agent`、`service-agent`）與設計模式參考型錄（`PATTERNS.md`）。
+
+## 分層載入架構
 
 | 層 | 內容 | 位置 |
 |---|---|---|
-| Layer 1 個人層 | 語言/溝通/git 紀律/暫停規則 — 跨工作通用 | `AGENTS.md`（symlink 到 `~/.claude/CLAUDE.md` 全域生效） |
-| Framework | work loop、retrieval 協議、通用工程教訓、templates、dream pipeline 樣板、hooks、通用 skills | `framework/`、`skills/` |
-| Layer 2 工作層 | 各工作/專案的 instance（know-how、memory 資料） | 各自的 repo（例：`vibrant-america-working-agent` = Vibrant America instance） |
+| L0 通用底線 | 7 條 180 中文字不可退讓原則（僅限 Leo 本人直接修改） | `CORE.md`（由 `sync_harnesses.py` 直接內嵌進雙 Harness） |
+| L1 平行開機檔 | 依 `.agent-factory/instance.json` `profile` 二選一載入，絕不混載 | `profiles/personal.md` 或 `profiles/engineering.md`（`AGENTS.md` 為指向後者的相容 symlink） |
+| Framework | 按需載入的工作流程、檢索協議、第一性原理、工程教訓、hooks、雙 Harness 路由與排程腳本 | `framework/`、`bin/paf`、`skills/` |
+| L2/L3 Instance | 各 Agent 自己的專屬記憶、`_index.md` 與 `.agent-factory/instance.json` | 各 Agent 倉庫 |
 
-## 安裝（新機器）
+## 新機器安裝與雙 Harness 同步
 
 ```bash
-# 新機器建議放 ~/src/；既有機器維持原位即可（個人機在 ~/personal_project/）。
-# 所有文件以「依序探測 ~/src/project-agent-factory → ~/personal_project/project-agent-factory」
-# 定位 clone（寫作 $FACTORY），目錄名必須恰為 project-agent-factory。
-FACTORY=~/src/project-agent-factory
+FACTORY=~/personal_project/project-agent-factory   # 工作機放 ~/src/project-agent-factory
 git clone git@github.com:leolin84200704/project-agent-factory.git "$FACTORY"
-ln -sf "$FACTORY/AGENTS.md" ~/.claude/CLAUDE.md
-# 通用 skills 接到 user-level：
+python3 "$FACTORY/framework/harness/sync_harnesses.py"
+bash "$FACTORY/framework/githooks/install.sh"
 for s in "$FACTORY"/skills/*/; do ln -sfn "$s" ~/.claude/skills/$(basename "$s"); done
 ```
 
-## 初始化新的工作 agent
-
-見 `BOOTSTRAP.md` — 給定 workspace + repos + ticket 系統，長出一個新的 Layer 2 instance。
+執行 `python3 framework/harness/sync_harnesses.py --check` 可檢查 `~/.claude` 與 `~/.gemini` 是否與本倉保持同步。
 
 ## 目錄
 
 ```
-AGENTS.md                    ← Layer 1（保持精簡，每 session 載入）
-BOOTSTRAP.md                 ← 新 instance 初始化指令書
-CONTRIBUTING.md              ← 變更規則（instance 提案 lesson 走 PR）
+CORE.md                      ← L0 底線（≤200 中文字，human_only_files 僅限 Leo 修改）
+profiles/
+├── personal.md              ← 個人生活型 Agent L1 開機規則（≤4,000 bytes）
+└── engineering.md           ← 工程與技術專案 L1 開機規則（AGENTS.md symlink 指向此檔）
+bin/paf                      ← 統一 High-Trust CLI（score / verify / ship / factcheck / audit）
+BOOTSTRAP.md                 ← 新建 Agent 入口指引（統一委派至 personal-agent-factory）
+CONTRIBUTING.md              ← 變更與教訓 PR 規則
 framework/
-├── WORK-LOOP.md             ← 9 步 ticket 流程（泛化版）
-├── HIGH-TRUST-REPO.md       ← High-Trust repo 六項準則、新建骨架與瘦身改造流程
-├── ENFORCEMENT-LADDER.md    ← 7 階強制機制階梯
-├── OPTIMIZATION.md          ← 既有服務加速與舊路由退場流程
-├── RETRIEVAL.md             ← memory 分層 + 檢索深度協議
-├── ENGINEERING-LESSONS.md   ← 事故蒸餾的通用工程紀律
-├── SUBAGENTS.md             ← 子 agent 使用 pattern
-├── templates/               ← CLAUDE.md instance / STM / journal / settings 模板
-├── scripts/                 ← dream pipeline 樣板（instance 複製後改參數）
-└── hooks/                   ← git 安全 hooks（PreToolUse）
-skills/                      ← 通用 skills（symlink 進 ~/.claude/skills）
+├── harness/                 ← 雙 Harness（Claude Code + Antigravity）開機路由、同步器與 L0 保護
+├── checks/                  ← bootstrap_budget.py、dune_lint.py
+├── hooks/                   ← PreToolUse 安全與驗證資產攔截 hooks
+├── githooks/                ← 全域 git pre-commit / pre-push 門禁
+├── scripts/                 ← memory_scoring.py、dream、fleet-bloat-report.py、paf_watcher.py
+├── templates/               ← 執行期檔案格式樣板（stm.md、journal.md、settings.json）
+└── *.md                     ← 按需載入框架文件（WORK-LOOP、RETRIEVAL、FIRST-PRINCIPLES、SELF-IMPROVEMENT 等）
+skills/                      ← 共用 skills
 ```
-
-## 維護原則
-
-- `AGENTS.md` 控制在 ~80 行內；細節放 framework 按需載入
-- Instance 累積的通用教訓 → 蒸餾進 `framework/ENGINEERING-LESSONS.md`；job-specific 留在 instance
-- 變更規則見 `CONTRIBUTING.md`：Leo 確認過的改動直接進 main；instance 提案的 lesson 一律 `lesson/{instance}/{slug}` branch + PR，Leo merge

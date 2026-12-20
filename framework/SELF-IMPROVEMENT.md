@@ -25,24 +25,19 @@
 
 ## 二、兩個工廠的差異
 
-兩個 repo 的分界不是「個人 vs 專案」，而是**被重用的東西是什麼**。
+兩個 repo 的邊界（2026-12-19 定版）按**管理既有全部 Agent 的執行期與瘦身系統**對**從零創建新 Agent 的骨架模板**切分：
 
 | | `project-agent-factory`（寫作 `$FACTORY`） | `personal-agent-factory` |
 |---|---|---|
-| 回答的問題 | 一個 agent 該**怎麼工作** | 怎麼**造一個新 agent** |
-| 正典檔案 | `framework/ENGINEERING-LESSONS.md`（129 條 bullet，分在 4 個不編號的章節） | `PATTERNS.md`（44 條有編號、有 id、有版本的 pattern） |
-| 其他內容 | `AGENTS.md`（Layer 1，symlink 到 `~/.claude/CLAUDE.md` 全域生效）、work loop、檢索協議、事實查核、共識合併、模型評分、hooks、`bin/paf`、skills、dream 樣板 | 兩個專案模板（memory-agent / service-agent）、`meta-agent`、`pattern-audit`、`MANIFEST.md`、`lessons-inbox/`、整併器 |
-| 誰在用 | 每一個 session，每天 | 要長出新 agent、或要查某個設計決定時 |
-| 載入時機 | `CORE.md` + `AGENTS.md` 每個 session 常駐；`framework/` 按需 | 不常駐，只有 `meta-agent` 和 `pattern-audit` 會讀 |
+| 核心職責 | 管理既有全部 Agent 的**瘦身、開機與管理規則、self-improve 系統與執行期工具** | 專責**創建新 Agent 的骨架模板**與新建時參考的設計型錄 |
+| 正典檔案 | `CORE.md`（L0，僅限 Leo 修改）、`profiles/personal.md`、`profiles/engineering.md`、`framework/ENGINEERING-LESSONS.md`、`bin/paf`、`framework/harness/`、`framework/hooks/`、`framework/scripts/` | `templates/code-agent/`、`templates/memory-agent/`、`templates/service-agent/`、`.claude/agents/meta-agent.md`、`PATTERNS.md`、`MANIFEST.md`、`lessons-inbox/`、週整併器 |
+| 誰在用 | 每一個既有 Agent，每天開機與夜間排程直接執行 | 只有要從零長出新 Agent、或定期核對設計模式版本時 |
+| 載入時機 | L0 內嵌全域；L1 依 `instance.json` `profile` 二選一載入 `profiles/personal.md` 或 `profiles/engineering.md`；`framework/` 按需 | 平常開對話完全不載入，零開機 token 成本 |
 
-拿一條教訓來分：
+拿一條規則或資產來分：
 
-- 「rolling deploy 完成的判準是新 pod 本身，不是 deployment 聚合欄位」是**工程紀律**，
-  換一家公司仍然成立，進 `ENGINEERING-LESSONS.md`。
-- 「每一個 routing index 都要從 artifact 生成，不能手動維護」是**agent 設計**，
-  換一個 domain 的 agent 仍然成立，進 `PATTERNS.md`。
-
-分界的實際判準是：這條規則是給**人和 agent 在工作時遵守**的，還是給**造 agent 的人在設計時遵守**的。
+- 只要改了之後，既有 Agent 下次開機、寫程式、攔截錯誤或半夜整理記憶就會**直接用到**，全部歸 `project-agent-factory`。
+- 只要是**新建 Agent 用的空白專案骨架**或給新專案／獨立機器人服務抄的設計模式，平常開對話不載入，全部歸 `personal-agent-factory`。
 
 ### 為什麼兩邊的回流流程不一樣
 

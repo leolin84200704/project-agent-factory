@@ -21,15 +21,19 @@
     ]
   },
   "bootstrap": {
-    "ceiling_bytes": 26000,
+    "ceiling_bytes": 28000,
     "files": [
       "CORE.md",
-      "AGENTS.md"
+      "profiles/engineering.md",
+      "profiles/personal.md"
     ],
     "file_limits": {
       "CORE.md": {
         "max_cjk_chars": 200,
         "max_en_words": 150
+      },
+      "profiles/personal.md": {
+        "max_bytes": 4000
       }
     }
   },
@@ -39,6 +43,7 @@
     ],
     "unit_test": [
       "python3 framework/checks/tests/test_bootstrap_budget.py",
+      "python3 framework/harness/tests/test_harness_router.py",
       "python3 framework/scripts/tests/test_fleet_bloat_report.py",
       "bash framework/scripts/tests/install-fleet-report.test.sh",
       "python3 framework/scripts/tests/memory-scoring-frontmatter.test.py",
@@ -60,6 +65,7 @@
     "post_merge_check": [
       "python3 framework/checks/bootstrap_budget.py --repo .",
       "python3 framework/checks/tests/test_bootstrap_budget.py",
+      "python3 framework/harness/tests/test_harness_router.py",
       "python3 framework/scripts/tests/test_fleet_bloat_report.py",
       "bash framework/scripts/tests/install-fleet-report.test.sh",
       "python3 framework/scripts/tests/memory-scoring-frontmatter.test.py",
