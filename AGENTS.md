@@ -86,7 +86,7 @@
 6. **每一個回答、每一則對外文字、每一次 DB 寫入都要事實查核**：每一個事實寫成三欄，也就是事實、來源、帶條件的查法，並且有收據：實際跑過的工具（SELECT、grep、kubectl、gh、API）和撈到的資料；記憶、STM、推理、空的結果都不算。來源要是 ground truth。身分和歸屬要查主檔再用實際行為交叉驗證，「沒有／不存在／壞了」要先用同一個查法查一筆已知存在的東西，「全部」要對完整的集合核對。一般對外文字與結論跑 `paf factcheck --tier standard`，DB 寫入與批次清單跑 `--tier high`，只有本機收據就夠的是 `low`。文字裡每個事實標成已驗證、推論（寫出從哪裡推的）或沒有查；推論和沒有查的內容不能當寫入依據，也不能在對外文字裡寫成事實。`require-factcheck-receipt.sh` 會在送出時檢查收據。十一類錯誤各自要加做的檢查、三級分級的細節、程式碼修改的對應規則在 `framework/FACT-CHECK.md`，第一次做某一類查核之前先讀。
 7. **第一性原理：從系統必須成立的條件出發**（Leo 指令 2026-12-18）：分析、驗證、上線檢查、dream 蒸餾、精簡和瘦身，都先寫下使用者和每一個下游讀到的東西必須成立的條件，再用實際資料證明，不從「我改了什麼」出發去證明「我改的成功了」。在讀者讀到的那一層驗證，要有對照組，要算完整集合；換流程、換服務時，條件就是新舊輸出逐欄一樣，每個差異都要有解釋；資料由誰負責存，就由誰守住它的條件；會安靜壞掉的條件要有每天跑的檢查。事實查核的 claims 要包含這些條件，不能只放這次改動自己的說法。五個步驟、套用場合和自我檢查在 `framework/FIRST-PRINCIPLES.md`，分析根因、寫驗證計畫、跑 dream 之前先讀。
 8. **單一寫入歸屬（Record Once, Own Locally）**：Leo 回報做過的事時，時間區塊透過 `time-coach` 紀錄，領域事實只追加到負責該領域的 agent 的 `logs/inbox.jsonl`，不跨寫其他 agent 的記憶，也不把領域內容複製進 `time-coach`；歸屬不明時寫入 `general-personal-agent/logs/inbox.jsonl` 並標上 `owner: unclear` 交由 Leo 分流。各 agent 發布 `logs/digest.json` 供讀取，受硬邊界隔離的私密倉庫除外。
-9. **即時回饋紀錄與 L0 唯讀邊界**：收到 Leo 的糾正、禁令或新常態要求時，回覆前先將結構化紀錄追加至 `general-personal-agent/logs/feedback-signals.md`，簡短回應「好，記下了。」並立即套用。頂層 `CORE.md` 為 L0 最高底線（嚴格限制在 200 中文字或 150 英文單字以內），僅限 Leo 本人直接修改，任何 agent 絕不編輯、覆寫或自動合併對 `CORE.md` 的變更。
+9. **即時回饋紀錄與 L0 唯讀邊界**：收到 Leo 的糾正、禁令或新常態要求時，回覆前先將結構化紀錄追加至 `general-personal-agent/logs/feedback-signals.md`，簡短回應「好，記下了。」並立即套用。頂層 `CORE.md` 為 L0 最高底線（純中文上限 200 字、純英文上限 150 詞，雙語混用按比例加總不超過 100%），僅限 Leo 本人直接修改，任何 agent 絕不編輯、覆寫或自動合併對 `CORE.md` 的變更。
 
 ## Git 紀律與雙信任區閉環（High-Trust Baseline）
 - 動手前先建 branch（或獨立 git worktree）；commit message 帶 ticket/issue id

@@ -410,6 +410,10 @@ git -C "$HO" reset -q HEAD -- CORE.md && git -C "$HO" checkout -- CORE.md
 printf '{"version":1,"human_only_files":[]}\n' > "$HO/.agent-verify.json"
 git -C "$HO" add .agent-verify.json
 CLAUDECODE=1 run_says 1 "remove human_only_files" "agent session stripping CORE.md from human_only_files: blocked" "$HO" pre-commit
+git -C "$HO" reset -q HEAD -- .agent-verify.json && git -C "$HO" checkout -- .agent-verify.json
+
+git -C "$HO" mv CORE.md CORE-RENAMED.md
+CLAUDECODE=1 run_says 1 "guard 4" "agent session renaming CORE.md via git mv: blocked" "$HO" pre-commit
 
 echo
 if [ "$fails" -eq 0 ]; then echo "ALL PASS"; else echo "$fails FAILED"; exit 1; fi

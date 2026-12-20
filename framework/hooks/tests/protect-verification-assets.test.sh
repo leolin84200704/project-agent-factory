@@ -108,14 +108,19 @@ run_hook_raw "{\"session_id\":\"$SESSION\",\"cwd\":\"$TMP_ROOT/human-repo\",\"to
 rc_ho_path=$?
 run_hook_raw "{\"session_id\":\"$SESSION\",\"cwd\":\"$TMP_ROOT/human-repo\",\"tool_input\":{\"notebook_path\":\"notes.ipynb\"}}" >/dev/null 2>&1
 rc_ho_nb=$?
+rc_ho_case=2
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  run_hook "$TMP_ROOT/human-repo" "core.md" 0 >/dev/null 2>&1
+  rc_ho_case=$?
+fi
 echo '{"version":1}' > "$TMP_ROOT/human-repo/.agent-verify.json"
 run_hook "$TMP_ROOT/human-repo" "CORE.md" 0 >/dev/null 2>&1
 rc_ho_stripped=$?
 set -e
-if [[ "$rc_ho1" -eq 2 && "$rc_ho2" -eq 2 && "$rc_ho_path" -eq 2 && "$rc_ho_nb" -eq 2 && "$rc_ho_stripped" -eq 2 ]]; then
-  echo "PASS human_only_files hard-blocked across retries, path/notebook_path payloads, and HEAD fallback"
+if [[ "$rc_ho1" -eq 2 && "$rc_ho2" -eq 2 && "$rc_ho_path" -eq 2 && "$rc_ho_nb" -eq 2 && "$rc_ho_case" -eq 2 && "$rc_ho_stripped" -eq 2 ]]; then
+  echo "PASS human_only_files hard-blocked across retries, path/notebook_path/case payloads, and HEAD fallback"
 else
-  echo "FAIL human_only_files guard: rc1=$rc_ho1 rc2=$rc_ho2 path=$rc_ho_path nb=$rc_ho_nb stripped=$rc_ho_stripped (expected all 2)"
+  echo "FAIL human_only_files guard: rc1=$rc_ho1 rc2=$rc_ho2 path=$rc_ho_path nb=$rc_ho_nb case=$rc_ho_case stripped=$rc_ho_stripped (expected all 2)"
   FAIL=1
 fi
 

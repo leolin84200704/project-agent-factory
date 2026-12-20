@@ -1761,6 +1761,52 @@ sys.exit(1)
         lambda: (ho_repo / "CUSTOM_L0.txt").write_text("custom l0 v2\n", encoding="utf-8"),
         ["CUSTOM_L0.txt"],
     )
+    r_ho_rename_paused = ho_check_branch(
+        "l0-rename",
+        lambda: subprocess.run(["git", "mv", "CORE.md", "CORE-MOVED.md"], cwd=ho_repo, check=True),
+        ["CORE-MOVED.md"],
+    )
+    # Truncated PR file list in a repo declaring `human_only_files` fails closed and pauses.
+    subprocess.run(["git", "checkout", "main"], cwd=ho_repo, check=True, capture_output=True)
+    subprocess.run(["git", "checkout", "-B", "l0-trunc"], cwd=ho_repo, check=True, capture_output=True)
+    (ho_repo / "README.md").write_text("trunc\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=ho_repo, check=True)
+    subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", "l0-trunc"],
+        cwd=ho_repo,
+        check=True,
+        capture_output=True,
+    )
+    trunc_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=ho_repo, text=True, capture_output=True, check=True
+    ).stdout.strip()
+    trunc_fix = ho_repo / ".git" / "pr-l0-trunc.json"
+    trunc_fix.write_text(
+        json.dumps(
+            {
+                "number": 203,
+                "url": "https://example.test/pr/203",
+                "state": "OPEN",
+                "headRefName": "l0-trunc",
+                "baseRefName": "main",
+                "headRefOid": trunc_sha,
+                "changedFiles": 50,
+                "body": f'<!-- paf-consensus: {{"role":"author","model_family":"claude","head_sha":"{trunc_sha}","round":1}} -->',
+                "comments": [
+                    {
+                        "body": f'<!-- paf-consensus: {{"role":"reviewer","model_family":"gemini","verdict":"approve","head_sha":"{trunc_sha}","round":1}} -->'
+                    }
+                ],
+                "files": [{"path": "README.md"}],
+                "statusCheckRollup": [{"name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_ho_trunc_paused = run_paf(
+        ["ship", "--repo", str(ho_repo), "--pr-fixture", str(trunc_fix), "--dry-run"],
+        cwd=ho_repo,
+    )
     r_ho_strip = ho_check_branch(
         "l0-strip",
         lambda: (ho_repo / ".agent-verify.json").write_text(
@@ -1850,6 +1896,8 @@ sys.exit(1)
         or "MERGE_READY" not in r_ho_agents.stdout
         or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_core_paused.stdout
         or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_custom_paused.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_rename_paused.stdout
+        or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_trunc_paused.stdout
         or "MERGE_READY" not in r_ho_core_approved.stdout
         or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_strip.stdout
         or "PAUSED_FOR_GOVERNANCE_APPROVAL" not in r_ho_nonlist.stdout
@@ -1860,6 +1908,8 @@ sys.exit(1)
             f"agents={r_ho_agents.stdout.strip()!r} "
             f"core_paused={r_ho_core_paused.stdout.strip()!r} "
             f"custom_paused={r_ho_custom_paused.stdout.strip()!r} "
+            f"rename_paused={r_ho_rename_paused.stdout.strip()!r} "
+            f"trunc_paused={r_ho_trunc_paused.stdout.strip()!r} "
             f"core_approved={r_ho_core_approved.stdout.strip()!r} "
             f"strip={r_ho_strip.stdout.strip()!r} "
             f"nonlist={r_ho_nonlist.stdout.strip()!r} "

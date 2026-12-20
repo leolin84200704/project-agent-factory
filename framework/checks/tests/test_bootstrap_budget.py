@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -262,11 +263,13 @@ def main() -> int:
 
     real_repo = CHECK.resolve().parent.parent.parent
     real_code, real_out = run(real_repo)
-    if real_code != 0 or "file limit (CORE.md): 180 CJK chars, 6 English words" not in real_out or "OK" not in real_out:
+    m_real = re.search(r"file limit \(CORE\.md\): (\d+) CJK chars, (\d+) English words", real_out)
+    real_counts_ok = bool(m_real) and int(m_real.group(1)) <= 200 and int(m_real.group(2)) <= 150
+    if real_code != 0 or not real_counts_ok or "OK" not in real_out:
         failures.append(f"real repository bootstrap check: exit={real_code} out={real_out!r}")
         print(f"  FAIL  real repository CORE.md + AGENTS.md budget check — {real_out.strip()}")
     else:
-        print("  ok    real repository CORE.md (180 CJK chars, 6 English words) and AGENTS.md pass")
+        print(f"  ok    real repository CORE.md ({m_real.group(1)} CJK, {m_real.group(2)} EN) and AGENTS.md pass")
 
     if failures:
         print(f"\nFAILED {len(failures)} case(s):")

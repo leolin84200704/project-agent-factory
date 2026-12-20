@@ -108,7 +108,15 @@ for candidate in {target_abs, target_real}:
             else:
                 protected |= parsed_head
 
-    if rel in protected or (malformed and rel != ".agent-verify.json"):
+    # macOS APFS is case-insensitive by default, so `core.md` overwrites `CORE.md` on disk.
+    if sys.platform == "darwin":
+        is_protected = rel.lower() in {p.lower() for p in protected}
+        is_verify_cfg = rel.lower() == ".agent-verify.json"
+    else:
+        is_protected = rel in protected
+        is_verify_cfg = rel == ".agent-verify.json"
+
+    if is_protected or (malformed and not is_verify_cfg):
         sys.exit(0)
 
 sys.exit(1)
