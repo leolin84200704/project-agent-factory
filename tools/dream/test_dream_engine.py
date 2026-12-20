@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import importlib.util
+import io
 import json
 import os
 import plistlib
@@ -14,12 +17,26 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOOL_DIR = Path(__file__).resolve().parent
 FACTORY_ROOT = TOOL_DIR.parent.parent
 PAF_BIN = FACTORY_ROOT / "bin" / "paf"
+DREAM_ENGINE_PY = TOOL_DIR / "dream_engine.py"
 RUN_DREAM_SH = FACTORY_ROOT / "framework" / "scripts" / "run-dream.sh"
 INSTALL_LAUNCHD_SH = FACTORY_ROOT / "framework" / "scripts" / "install-launchd.sh"
+
+
+def _load_dream_engine():
+    name = "paf_test_dream_engine"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, DREAM_ENGINE_PY)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def write_executable(path: Path, body: str) -> Path:
@@ -414,6 +431,139 @@ class TestDreamEngine(unittest.TestCase):
         skip_data = json.loads(r_legacy.stdout)
         self.assertEqual(skip_data["status"], "skipped_throttled")
         self.assertIn("legacy dream log", skip_data["reason"])
+
+    def test_failure_notification_sanitizes_multiline_error_for_osascript(self) -> None:
+        dream_engine = _load_dream_engine()
+        root = self._make_instance(style="code", dream_cfg={"throttle_hours": 24})
+
+        # Multi-line non-JSON failure output (the typical crash/CLI-error path) containing
+        # newlines, carriage returns, tabs, quotes, and backslashes.
+        crashing_claude = write_executable(
+            self.tmp / "crash-claude",
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "sys.stderr.write('line 1: \"bad flag\"\\r\\n\\tline 2: C:\\\\tmp\\\\err\\n')\n"
+            "sys.stdout.write('stdout line A\\nstdout line B\\n')\n"
+            "sys.exit(2)\n",
+        )
+        osa_capture = self.tmp / "osascript-argv.json"
+        fake_osa_bin = self.tmp / "fake-osa-bin"
+        fake_osa_bin.mkdir()
+        write_executable(
+            fake_osa_bin / "osascript",
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            f"Path({str(osa_capture)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n",
+        )
+
+        patched_path = f"{fake_osa_bin}:{os.environ.get('PATH', '')}"
+        with (
+            mock.patch.object(dream_engine.platform, "system", return_value="Darwin"),
+            mock.patch.dict(os.environ, {"PATH": patched_path}),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            rc = dream_engine.run_dream(
+                root,
+                max_attempts=1,
+                retry_delay_sec=0,
+                claude_bin=str(crashing_claude),
+                skip_network_check=True,
+                notify=True,
+            )
+
+        self.assertEqual(rc, 1)
+        self.assertTrue(osa_capture.is_file(), "expected osascript to be invoked on failure")
+        osa_argv = json.loads(osa_capture.read_text(encoding="utf-8"))
+        self.assertEqual(osa_argv[0], "-e")
+        script = osa_argv[1]
+        self.assertNotIn("\n", script)
+        self.assertNotIn("\r", script)
+        self.assertTrue(script.startswith('display notification "'))
+        self.assertIn('with title "demo-c"', script)
+        self.assertIn('\\"bad flag\\"', script)
+        self.assertIn("\\\\tmp\\\\err", script)
+
+        # Truncating before escaping must never leave a dangling trailing backslash.
+        boundary = dream_engine._sanitize_applescript_literal("a" * 179 + '"\\', 180)
+        self.assertTrue(boundary.endswith('\\"'))
+        self.assertEqual(len(boundary), 181)
+
+    def test_unparsable_envelope_and_pretty_printed_json_evaluation(self) -> None:
+        root = self._make_instance(style="code", dream_cfg={"throttle_hours": 72})
+        today = dt.date.today().isoformat()
+
+        # 1. Exit 0 with non-JSON "API Error" on stdout (empty stderr) must FAIL,
+        # never stamp status=ok, never write a fallback dream log, and never set last_success_at.
+        stdout_api_err = write_executable(
+            self.tmp / "stdout-api-err-claude",
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "print('API Error: 529 Overloaded\\nPlease retry later')\n"
+            "sys.exit(0)\n",
+        )
+        r_api_err = self._run_paf_dream(
+            "--dir", str(root),
+            "--claude-bin", str(stdout_api_err),
+            "--max-attempts", "1",
+            "--retry-delay-sec", "0",
+            "--skip-network-check",
+            "--no-notify",
+        )
+        self.assertEqual(r_api_err.returncode, 1, r_api_err.stdout + r_api_err.stderr)
+        hb_err = json.loads((root / "logs" / ".dream-heartbeat.json").read_text(encoding="utf-8"))
+        self.assertEqual(hb_err["status"], "failed")
+        self.assertNotIn("last_success_at", hb_err)
+        self.assertFalse((root / "logs" / f"dream-{today}.md").exists())
+
+        # 2. Exit 0 with completely empty stdout must also FAIL (no envelope emitted).
+        empty_claude = write_executable(
+            self.tmp / "empty-claude",
+            "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n",
+        )
+        r_empty = self._run_paf_dream(
+            "--dir", str(root),
+            "--claude-bin", str(empty_claude),
+            "--max-attempts", "1",
+            "--retry-delay-sec", "0",
+            "--skip-network-check",
+            "--no-notify",
+        )
+        self.assertEqual(r_empty.returncode, 1, r_empty.stdout + r_empty.stderr)
+        hb_empty = json.loads((root / "logs" / ".dream-heartbeat.json").read_text(encoding="utf-8"))
+        self.assertEqual(hb_empty["status"], "failed")
+
+        # 3. Pretty-printed multi-line JSON envelopes must parse cleanly on both error and success,
+        # preserving prose safety when a successful summary mentions "API Error".
+        attempts_file = self.tmp / "pretty-attempts.txt"
+        pretty_claude = write_executable(
+            self.tmp / "pretty-claude",
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            f"af = Path({str(attempts_file)!r})\n"
+            "n = int(af.read_text()) + 1 if af.exists() else 1\n"
+            "af.write_text(str(n))\n"
+            "if n == 1:\n"
+            "    print(json.dumps({'is_error': True, 'api_error_status': 529, 'result': 'overloaded'}, indent=2))\n"
+            "    sys.exit(0)\n"
+            "print(json.dumps({'is_error': False, 'api_error_status': None, "
+            "'result': 'Distilled an API Error 529 incident cleanly.'}, indent=2))\n"
+            "sys.exit(0)\n",
+        )
+        r_pretty = self._run_paf_dream(
+            "--dir", str(root),
+            "--claude-bin", str(pretty_claude),
+            "--max-attempts", "2",
+            "--retry-delay-sec", "0",
+            "--skip-network-check",
+            "--no-notify",
+            "--json",
+        )
+        self.assertEqual(r_pretty.returncode, 0, r_pretty.stdout + r_pretty.stderr)
+        hb_ok = json.loads(r_pretty.stdout)
+        self.assertEqual(hb_ok["status"], "ok")
+        self.assertEqual(hb_ok["attempts"], 2)
 
 
 if __name__ == "__main__":

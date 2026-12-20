@@ -88,13 +88,23 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
+def _sanitize_applescript_literal(text: str, max_len: int) -> str:
+    """Collapse all whitespace to single spaces, truncate, then escape for AppleScript literals.
+
+    Truncating before escaping guarantees a trailing backslash escape is never split in half.
+    """
+    collapsed = " ".join(text.split())
+    truncated = collapsed[:max_len]
+    return truncated.replace("\\", "\\\\").replace('"', '\\"')
+
+
 def _notify_failure(instance: str, message: str, *, enabled: bool) -> None:
     if not enabled or platform.system() != "Darwin":
         return
     if not shutil.which("osascript"):
         return
-    safe_msg = message.replace("\\", "\\\\").replace('"', '\\"')[:180]
-    safe_inst = instance.replace("\\", "\\\\").replace('"', '\\"')[:60]
+    safe_msg = _sanitize_applescript_literal(message, 180)
+    safe_inst = _sanitize_applescript_literal(instance, 60)
     try:
         subprocess.run(
             [
@@ -365,39 +375,69 @@ def _run_post_hooks(agent_root: Path, today: dt.date) -> dict[str, int]:
     return results
 
 
+def _parse_claude_envelope(raw_out: str) -> dict[str, Any] | None:
+    """Parse a JSON object envelope from stdout (compact single-line, pretty-printed, or trailing)."""
+    if not raw_out:
+        return None
+    if raw_out.startswith("{") and raw_out.endswith("}"):
+        try:
+            parsed = json.loads(raw_out)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+    for line in reversed(raw_out.splitlines()):
+        candidate = line.strip()
+        if candidate.startswith("{") and candidate.endswith("}"):
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict):
+                    return parsed
+            except ValueError:
+                continue
+    if raw_out.endswith("}"):
+        lines = raw_out.splitlines()
+        for idx in range(len(lines) - 1, -1, -1):
+            if lines[idx].lstrip().startswith("{"):
+                candidate = "\n".join(lines[idx:]).strip()
+                try:
+                    parsed = json.loads(candidate)
+                    if isinstance(parsed, dict):
+                        return parsed
+                except ValueError:
+                    continue
+    return None
+
+
 def _evaluate_claude_result(returncode: int, stdout: str, stderr: str) -> tuple[bool, str]:
     """Judge claude -p outcome from its structured JSON envelope, never prose substrings.
 
     Matching 'API Error' across free-form model prose causes false retries whenever a dream
     summarizes an API-error incident. Parsing `--output-format json` checks `is_error` and
-    `api_error_status` directly.
+    `api_error_status` directly. When no JSON envelope can be parsed, fallback scans combined
+    stdout+stderr for API errors and rejects empty stdout.
     """
     raw_out = (stdout or "").strip()
-    envelope: dict[str, Any] | None = None
-    if raw_out:
-        for line in reversed(raw_out.splitlines()):
-            candidate = line.strip()
-            if candidate.startswith("{") and candidate.endswith("}"):
-                try:
-                    parsed = json.loads(candidate)
-                    if isinstance(parsed, dict):
-                        envelope = parsed
-                        break
-                except ValueError:
-                    continue
+    envelope = _parse_claude_envelope(raw_out)
 
     if envelope is not None:
-        is_err = envelope.get("is_error") is True
+        is_err = (
+            envelope.get("is_error") is True
+            or envelope.get("type") == "error"
+            or bool(envelope.get("error"))
+        )
         api_status = envelope.get("api_error_status")
         if returncode == 0 and not is_err and api_status is None:
             return True, ""
         err_detail = str(envelope.get("result") or envelope.get("error") or stderr or "").strip()[:300]
         return False, f"exit={returncode} is_error={is_err} api_error_status={api_status} detail={err_detail}"
 
-    # Non-JSON output fallback: rely on exit code and explicit CLI stderr error markers.
-    if returncode == 0 and "API Error:" not in (stderr or ""):
+    # Unparsable/missing JSON envelope fallback: scan combined stdout+stderr for API errors
+    # and require non-empty stdout so a silent or errored exit-0 run cannot stamp status=ok.
+    combined = ((stderr or "") + "\n" + raw_out).strip()
+    if returncode == 0 and raw_out and "API Error" not in combined:
         return True, ""
-    tail = ((stderr or "") + "\n" + raw_out).strip()[-300:]
+    tail = combined[-300:] if combined else "(empty output)"
     return False, f"exit={returncode} output={tail}"
 
 
