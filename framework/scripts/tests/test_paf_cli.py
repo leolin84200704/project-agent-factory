@@ -2109,6 +2109,67 @@ sys.exit(1)
     else:
         print("PASS 29 top-level tools/ paths trigger governance gate end-to-end while nested src/tools/ do not")
 
+    # 30. `paf audit` reports profile, legacy script copies, demotion candidates, and respects private boundary
+    audit_ws = pathlib.Path(tempfile.mkdtemp(prefix="paf-audit-test-"))
+    inst_bad = audit_ws / "alpha-agent"
+    (inst_bad / ".agent-factory").mkdir(parents=True)
+    (inst_bad / ".agent-factory" / "instance.json").write_text('{"index_style":"code"}\n', encoding="utf-8")
+    (inst_bad / ".agent-verify.json").write_text('{"zone":"autonomous"}\n', encoding="utf-8")
+    (inst_bad / "scripts").mkdir()
+    (inst_bad / "scripts" / "dream.md").write_text("# legacy\n", encoding="utf-8")
+    (inst_bad / "CLAUDE.md").write_text(
+        "<!-- hot-lessons:begin -->\n- Rule enforced-by: hook\n<!-- hot-lessons:end -->\n",
+        encoding="utf-8",
+    )
+    inst_ok = audit_ws / "beta-agent"
+    (inst_ok / ".agent-factory").mkdir(parents=True)
+    (inst_ok / ".agent-factory" / "instance.json").write_text(
+        '{"profile":"personal","index_style":"personal"}\n', encoding="utf-8"
+    )
+    (inst_ok / ".agent-verify.json").write_text('{"zone":"autonomous"}\n', encoding="utf-8")
+    priv_dir = audit_ws / ("mind" + "-" + "state")
+    (priv_dir / ".agent-factory").mkdir(parents=True)
+    (priv_dir / ".agent-factory" / "manifest.json").write_text('{"agent":"private"}\n', encoding="utf-8")
+    (priv_dir / "scripts").mkdir()
+    (priv_dir / "scripts" / "dream.md").write_text("# must never be inspected\n", encoding="utf-8")
+
+    r_aud = run_paf(["audit", "--workspace", str(audit_ws), "--json"], cwd=repo)
+    aud_rows = {r["name"]: r for r in json.loads(r_aud.stdout)} if r_aud.returncode == 0 else {}
+    a_bad = aud_rows.get("alpha-agent") or {}
+    a_ok = aud_rows.get("beta-agent") or {}
+    a_priv = aud_rows.get("mind" + "-" + "state") or {}
+    aud_fake_home = audit_ws / "fake-home"
+    (aud_fake_home / ".claude").mkdir(parents=True)
+    r_aud_txt = run_paf(
+        [
+            "audit",
+            "--workspace", str(audit_ws),
+            "--home", str(aud_fake_home),
+            "--outbox-dir", str(audit_ws / "empty-outbox"),
+        ],
+        cwd=repo,
+    )
+    if (
+        r_aud.returncode != 0
+        or a_bad.get("profile") != "MISSING"
+        or a_bad.get("legacy_scripts") != ["dream.md"]
+        or a_bad.get("demotion_candidates") != 1
+        or a_ok.get("profile") != "personal"
+        or a_ok.get("legacy_scripts") != []
+        or a_priv.get("restricted") is not True
+        or a_priv.get("has_manifest") is not True
+        or a_priv.get("legacy_scripts") is not None
+        or r_aud_txt.returncode != 0
+        or "Host drift check: harnesses=DRIFT" not in r_aud_txt.stdout
+    ):
+        print(
+            f"FAIL 30 paf audit anti-drift & private boundary: rc={r_aud.returncode} "
+            f"txt_rc={r_aud_txt.returncode} rows={aud_rows!r} txt={r_aud_txt.stdout[-250:]!r}"
+        )
+        failures += 1
+    else:
+        print("PASS 30 paf audit reports profile/legacy/demotion drift and strictly enforces private boundary")
+
     return 1 if failures else 0
 
 

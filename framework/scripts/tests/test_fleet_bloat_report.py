@@ -1211,6 +1211,177 @@ def main() -> int:
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
+    # --- anti-drift & rule-demotion checks (profile, legacy scripts, enforced-by, host drift) ---
+    root = Path(tempfile.mkdtemp(prefix="fleet-antidrift-"))
+    try:
+        # 1. Instance missing profile, carrying copied legacy scripts + hot-lessons enforced-by,
+        #    and declaring dream config without run-dream.sh.
+        drifted = make_repo_with_origin(root, "drifted-agent", load=10)
+        commit_file(
+            drifted,
+            ".agent-factory/instance.json",
+            json.dumps({"instance": "da", "index_style": "code", "dream": {"cadence_hours": 24}}),
+        )
+        commit_file(drifted, "scripts/dream.md", "# copied legacy prompt\n")
+        commit_file(drifted, "scripts/run-dream.sh", "#!/bin/bash\nclaude -p legacy\n")
+        commit_file(drifted, "scripts/memory_scoring.py", "# drifted copy\n")
+        commit_file(
+            drifted,
+            "CLAUDE.md",
+            "# Agent\n<!-- hot-lessons:begin -->\n"
+            "- **Rule A** — enforced-by: `dune_lint.py`\n"
+            "<!-- hot-lessons:end -->\n",
+        )
+        push(drifted)
+
+        # 2. Clean instance with valid profile, thin wrappers (not flagged!), declarative dream config
+        #    without scripts/run-dream.sh (still monitored for dream staleness!), and enforced-by outside hot-lessons.
+        clean_inst = make_repo_with_origin(root, "clean-agent", load=10)
+        commit_file(
+            clean_inst,
+            ".agent-factory/instance.json",
+            json.dumps({
+                "instance": "ca",
+                "profile": "personal",
+                "index_style": "personal",
+                "dream": {"cadence_hours": 24},
+            }),
+        )
+        commit_file(
+            clean_inst,
+            "scripts/memory_scoring.py",
+            "# wrapper -> project-agent-factory/framework/scripts/memory_scoring.py\n",
+        )
+        commit_file(
+            clean_inst,
+            "CLAUDE.md",
+            "# Clean\nOutside note mentioning enforced-by: not in hot-lessons\n",
+        )
+        commit_file(clean_inst, f"logs/dream-{date.today().isoformat()}.md", "# fresh dream\n")
+        push(clean_inst)
+
+        # 2b. Instance with thin `run-dream.sh` wrapper referencing `paf dream` must NOT be flagged as legacy copy.
+        thin_inst = make_repo_with_origin(root, "thin-wrapper-agent", load=10)
+        commit_file(
+            thin_inst,
+            ".agent-factory/instance.json",
+            json.dumps({"instance": "tw", "profile": "engineering", "index_style": "code"}),
+        )
+        commit_file(thin_inst, "scripts/run-dream.sh", "#!/bin/bash\nexec python3 bin/paf dream --dir .\n")
+        commit_file(thin_inst, f"logs/dream-{date.today().isoformat()}.md", "# fresh dream\n")
+        push(thin_inst)
+
+        # 3. Fixture project-agent-factory testing host harness drift + outbox queue depth + profiles demotion.
+        fake_home = root / "fake-home"
+        (fake_home / ".claude").mkdir(parents=True)
+        fake_outbox = root / "fake-outbox"
+        fake_outbox.mkdir(parents=True)
+        (fake_outbox / "2026-12-20-da-lesson.json").write_text('{"proposal":{}}\n', encoding="utf-8")
+        (fake_outbox / "quarantine").mkdir()
+        (fake_outbox / "quarantine" / "bad.json").write_text("{}\n", encoding="utf-8")
+
+        fake_paf = make_repo_with_origin(root, "project-agent-factory", load=10)
+        commit_file(fake_paf, ".agent-factory/manifest.json", json.dumps({"factory": "paf"}))
+        commit_file(fake_paf, "CORE.md", "# CORE\n1. First rule.\n")
+        commit_file(fake_paf, "profiles/engineering.md", "- Guard rule enforced-by: pre-commit\n")
+        src_sync = Path(__file__).resolve().parents[2] / "harness" / "sync_harnesses.py"
+        src_hook = Path(__file__).resolve().parents[2] / "harness" / "block-core-l0-edits.sh"
+        commit_file(fake_paf, "framework/harness/sync_harnesses.py", src_sync.read_text(encoding="utf-8"))
+        commit_file(fake_paf, "framework/harness/block-core-l0-edits.sh", src_hook.read_text(encoding="utf-8"))
+        push(fake_paf)
+
+        code, as_json = run(
+            root,
+            "--json",
+            "--home", str(fake_home),
+            "--outbox-dir", str(fake_outbox),
+            fetch=True,
+        )
+        rows = {r["repo"]: r for r in json.loads(as_json)} if code == 0 else {}
+        da = rows.get("drifted-agent") or {}
+        ca = rows.get("clean-agent") or {}
+        tw = rows.get("thin-wrapper-agent") or {}
+        pf = rows.get("project-agent-factory") or {}
+
+        check(
+            "missing profile, legacy script copies, and hot-lessons enforced-by are surfaced",
+            code == 0
+            and da.get("profile_state", {}).get("missing_profile") is True
+            and set(da.get("legacy_scripts") or []) == {"dream.md", "memory_scoring.py", "run-dream.sh"}
+            and len(da.get("demotion_candidates") or []) == 1
+            and any("missing valid 'profile'" in f for f in da.get("anti_drift", []))
+            and any("copied legacy script" in f for f in da.get("anti_drift", []))
+            and any("demotion candidates" in f for f in da.get("flags", [])),
+            str(da),
+        )
+        # Also verify Markdown rendering surfaces the Anti-drift & rule-demotion audit section.
+        code_md, md_out = run(
+            root,
+            "--home", str(fake_home),
+            "--outbox-dir", str(fake_outbox),
+            fetch=True,
+        )
+        check(
+            "markdown report renders Anti-drift & rule-demotion audit section",
+            code_md == 0
+            and "## Anti-drift & rule-demotion audit" in md_out
+            and "copied legacy script(s)" in md_out
+            and "missing valid 'profile'" in md_out,
+            md_out[-500:],
+        )
+        check(
+            "declarative dream config without run-dream.sh is monitored, and thin wrappers stay clean",
+            ca.get("profile_state", {}).get("profile") == "personal"
+            and ca.get("profile_state", {}).get("missing_profile") is False
+            and ca.get("legacy_scripts") == []
+            and ca.get("demotion_candidates") == []
+            and ca.get("dream", {}).get("runs_dream") is True
+            and tw.get("legacy_scripts") == [],
+            f"ca={ca} tw={tw}",
+        )
+        check(
+            "project-agent-factory row reports host harness drift, outbox backlog, and profile demotion",
+            pf.get("host_drift", {}).get("harness_in_sync") is False
+            and pf.get("host_drift", {}).get("outbox_pending") == 1
+            and pf.get("host_drift", {}).get("outbox_quarantined") == 1
+            and len(pf.get("demotion_candidates") or []) == 1
+            and any("dual-harness bootstrap drifted" in f for f in pf.get("flags", []))
+            and any("pending offline lesson" in f for f in pf.get("flags", []))
+            and any("quarantined offline lesson" in f for f in pf.get("flags", [])),
+            str(pf),
+        )
+
+        # Sync fake_home and clear fake_outbox -> host_drift flags clear cleanly!
+        subprocess.run(
+            [sys.executable, str(fake_paf / "framework" / "harness" / "sync_harnesses.py"),
+             "--factory-root", str(fake_paf), "--home", str(fake_home)],
+            env=clean_env(),
+            check=True,
+            capture_output=True,
+        )
+        (fake_outbox / "2026-12-20-da-lesson.json").unlink()
+        (fake_outbox / "quarantine" / "bad.json").unlink()
+        code2, as_json2 = run(
+            root,
+            "--json",
+            "--home", str(fake_home),
+            "--outbox-dir", str(fake_outbox),
+            fetch=True,
+        )
+        pf2 = ({r["repo"]: r for r in json.loads(as_json2)} if code2 == 0 else {}).get("project-agent-factory") or {}
+        check(
+            "synced harnesses and empty outbox clear host_drift flags",
+            code2 == 0
+            and pf2.get("host_drift", {}).get("harness_in_sync") is True
+            and pf2.get("host_drift", {}).get("outbox_pending") == 0
+            and pf2.get("host_drift", {}).get("outbox_quarantined") == 0
+            and not any("dual-harness bootstrap drifted" in f for f in pf2.get("flags", []))
+            and not any("offline lesson" in f for f in pf2.get("flags", [])),
+            str(pf2),
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
     if failures:
         print(f"\nFAILED {len(failures)} case(s):")
         for line in failures:

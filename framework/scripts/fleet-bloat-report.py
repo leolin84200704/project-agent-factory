@@ -89,6 +89,21 @@ LESSON_PR_COUNT_ALERT = 10
 MIN_SURVEYED_REPOS = 3
 
 HEARTBEAT = Path.home() / ".local" / "state" / "paf" / "fleet-health-heartbeat.json"
+DEFAULT_OUTBOX_DIR = Path.home() / ".local" / "state" / "paf" / "outbox"
+LEGACY_SCRIPT_NAMES = (
+    "dream.md",
+    "eval.py",
+    "extract-failures.py",
+    "extract-rules.py",
+    "agent-metrics.py",
+    "run-regression.py",
+    "sweep-urgency.py",
+)
+HOT_LESSONS_RE = re.compile(
+    r"<!--\s*hot-lessons:begin\s*-->(.*?)<!--\s*hot-lessons:end\s*-->",
+    re.DOTALL | re.IGNORECASE,
+)
+ENFORCED_BY_RE = re.compile(r"\benforced-by\s*:", re.IGNORECASE)
 
 # Files that make up the always-loaded set when a repo has not declared its own. Kept
 # deliberately generous: an over-estimate prompts a declaration, which is the goal.
@@ -219,9 +234,8 @@ def declared_dream_cadence(repo: Path, branch: str, remote_ok: bool) -> int | No
 def runs_dream_pipeline(repo: Path, branch: str, remote_ok: bool) -> bool:
     """Whether this repository has a consolidation pipeline at all.
 
-    Either copy counts. A survey that asked only the working tree would miss a
-    `run-dream.sh` added on `origin/<branch>` and never pulled, and that repository would
-    then be reported as one that is not expected to dream — silence read as health again.
+    Checks both legacy `scripts/run-dream.sh` and declarative `dream` config in
+    `.agent-factory/instance.json` (on `origin/<branch>` first, falling back to working tree).
     """
     if remote_ok:
         ok, listing = git_ok(
@@ -229,7 +243,160 @@ def runs_dream_pipeline(repo: Path, branch: str, remote_ok: bool) -> bool:
         )
         if ok and listing.strip():
             return True
-    return (repo / "scripts" / "run-dream.sh").is_file()
+    if (repo / "scripts" / "run-dream.sh").is_file():
+        return True
+    inst_text = read_repo_text(repo, branch, remote_ok, ".agent-factory/instance.json")
+    if inst_text is not None:
+        try:
+            data = json.loads(inst_text)
+            if isinstance(data, dict) and isinstance(data.get("dream"), dict) and data["dream"]:
+                return True
+        except json.JSONDecodeError:
+            pass
+    return False
+
+
+def read_repo_text(repo: Path, branch: str, remote_ok: bool, rel: str) -> str | None:
+    if remote_ok:
+        remote = remote_file(repo, branch, rel)
+        if remote is not None:
+            return remote
+    local = repo / rel
+    if local.is_file():
+        try:
+            return local.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+    return None
+
+
+def profile_declaration(repo: Path, branch: str, remote_ok: bool) -> dict:
+    raw = read_repo_text(repo, branch, remote_ok, ".agent-factory/instance.json")
+    if raw is None:
+        return {"has_instance_cfg": False, "profile": None, "missing_profile": False}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {"has_instance_cfg": True, "profile": None, "missing_profile": True}
+    prof = data.get("profile") if isinstance(data, dict) else None
+    valid = isinstance(prof, str) and prof.strip() in ("personal", "engineering")
+    return {
+        "has_instance_cfg": True,
+        "profile": prof.strip() if valid else None,
+        "missing_profile": not valid,
+    }
+
+
+def legacy_script_copies(repo: Path, branch: str, remote_ok: bool) -> list[str]:
+    """Detect copied factory scripts under `scripts/` in non-factory instance repositories."""
+    if is_factory(repo):
+        return []
+    script_modes: dict[str, str] = {}
+    if remote_ok:
+        ok, listing = git_ok(repo, "ls-tree", f"origin/{branch}", "scripts/")
+        if ok:
+            for line in listing.splitlines():
+                parts = line.split("\t", 1)
+                if len(parts) != 2:
+                    continue
+                meta_parts = parts[0].split()
+                mode = meta_parts[0] if meta_parts else ""
+                name = Path(parts[1].strip()).name
+                script_modes[name] = mode
+    if not script_modes and (repo / "scripts").is_dir():
+        for entry in sorted((repo / "scripts").iterdir()):
+            if entry.is_file() or entry.is_symlink():
+                script_modes[entry.name] = "120000" if entry.is_symlink() else "100644"
+
+    found: list[str] = []
+    for name in sorted(script_modes):
+        mode = script_modes[name]
+        if mode == "120000":
+            continue
+        if name in LEGACY_SCRIPT_NAMES:
+            found.append(name)
+        elif name == "run-dream.sh":
+            txt = read_repo_text(repo, branch, remote_ok, "scripts/run-dream.sh") or ""
+            if "paf" not in txt and "dream_engine.py" not in txt:
+                found.append(name)
+        elif name == "memory_scoring.py":
+            txt = read_repo_text(repo, branch, remote_ok, "scripts/memory_scoring.py") or ""
+            if "project-agent-factory/framework/scripts/memory_scoring.py" not in txt:
+                found.append(name)
+    return found
+
+
+def demotion_candidates(repo: Path, branch: str, remote_ok: bool) -> list[dict]:
+    """Find always-on rules carrying `enforced-by:` that can be demoted out of L1 / hot-lessons."""
+    hits: list[dict] = []
+    claude_txt = read_repo_text(repo, branch, remote_ok, "CLAUDE.md")
+    if claude_txt:
+        m = HOT_LESSONS_RE.search(claude_txt)
+        if m:
+            prefix_lines = claude_txt[: m.start(1)].count("\n")
+            for offset, line in enumerate(m.group(1).splitlines(), 1):
+                if ENFORCED_BY_RE.search(line):
+                    hits.append(
+                        {
+                            "file": "CLAUDE.md",
+                            "line": prefix_lines + offset,
+                            "snippet": line.strip()[:120],
+                        }
+                    )
+    if is_factory(repo):
+        for rel in ("profiles/personal.md", "profiles/engineering.md"):
+            prof_txt = read_repo_text(repo, branch, remote_ok, rel)
+            if not prof_txt:
+                continue
+            for idx, line in enumerate(prof_txt.splitlines(), 1):
+                if ENFORCED_BY_RE.search(line):
+                    hits.append(
+                        {
+                            "file": rel,
+                            "line": idx,
+                            "snippet": line.strip()[:120],
+                        }
+                    )
+    return hits
+
+
+def inspect_host_drift(repo: Path, home_dir: Path, outbox_dir: Path) -> dict | None:
+    """Check dual-harness sync drift and offline lesson outbox depth when surveying project-agent-factory."""
+    sync_script = repo / "framework" / "harness" / "sync_harnesses.py"
+    core_md = repo / "CORE.md"
+    if repo.name != "project-agent-factory" or not sync_script.is_file() or not core_md.is_file():
+        return None
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(sync_script),
+            "--factory-root",
+            str(repo),
+            "--home",
+            str(home_dir),
+            "--check",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    harness_in_sync = proc.returncode == 0
+    drifted = [
+        line.strip().lstrip("- ").strip()
+        for line in (proc.stdout + "\n" + proc.stderr).splitlines()
+        if line.strip().startswith("- ")
+    ]
+    resolved_ob = outbox_dir.expanduser().resolve()
+    pending = len(list(resolved_ob.glob("*.json"))) if resolved_ob.is_dir() else 0
+    q_dir = resolved_ob / "quarantine"
+    quarantined = len(list(q_dir.glob("*.json"))) if q_dir.is_dir() else 0
+    return {
+        "harness_in_sync": harness_in_sync,
+        "harness_drifted": drifted,
+        "outbox_pending": pending,
+        "outbox_quarantined": quarantined,
+    }
 
 
 def dream_state(repo: Path, branch: str, remote_ok: bool) -> dict:
@@ -361,7 +528,13 @@ def default_branch(repo: Path, contract: dict) -> str:
     return "main"
 
 
-def survey(repo: Path, fetch: bool = True) -> dict:
+def survey(
+    repo: Path,
+    fetch: bool = True,
+    *,
+    home_dir: Path | None = None,
+    outbox_dir: Path | None = None,
+) -> dict:
     contract_path = repo / ".agent-verify.json"
     contract: dict = {}
     if contract_path.is_file():
@@ -398,6 +571,14 @@ def survey(repo: Path, fetch: bool = True) -> dict:
     # The backlog is read over the network, so `--no-fetch` must suppress it too. A flag
     # documented as "skip network" that still issues `gh pr list` is a lie about the run.
     lessons = lesson_backlog(repo) if (fetch and is_factory(repo)) else None
+    profile_state = profile_declaration(repo, branch, remote_ok)
+    legacy_scripts = legacy_script_copies(repo, branch, remote_ok)
+    demotions = demotion_candidates(repo, branch, remote_ok)
+    host_drift = inspect_host_drift(
+        repo,
+        home_dir or Path.home(),
+        outbox_dir or DEFAULT_OUTBOX_DIR,
+    )
     # for-each-ref returns bare ref names. Parsing `git branch --merged` instead would
     # miscount two standard outputs: a branch checked out in a linked worktree is prefixed
     # `+ `, and a detached HEAD prints `* (HEAD detached at <sha>)`. Both survive a
@@ -473,6 +654,37 @@ def survey(repo: Path, fetch: bool = True) -> dict:
                 " — the consolidator is not keeping up"
             )
 
+    anti_drift: list[str] = []
+    if profile_state["missing_profile"]:
+        anti_drift.append(
+            ".agent-factory/instance.json is missing valid 'profile' ('personal' or 'engineering')"
+        )
+    if legacy_scripts:
+        anti_drift.append(
+            f"{len(legacy_scripts)} copied legacy script(s) under scripts/: "
+            + ", ".join(legacy_scripts)
+        )
+    if demotions:
+        msg = f"{len(demotions)} always-on rule(s) carrying 'enforced-by:' are demotion candidates"
+        flags.append(msg)
+        anti_drift.append(msg)
+    if host_drift is not None:
+        if not host_drift["harness_in_sync"]:
+            msg = "dual-harness bootstrap drifted from project-agent-factory; run `paf sync`"
+            flags.append(msg)
+            anti_drift.append(msg)
+        if host_drift["outbox_pending"] > 0:
+            msg = (
+                f"{host_drift['outbox_pending']} pending offline lesson(s) in outbox; "
+                "run `paf propose-lesson --flush-outbox`"
+            )
+            flags.append(msg)
+            anti_drift.append(msg)
+        if host_drift["outbox_quarantined"] > 0:
+            msg = f"{host_drift['outbox_quarantined']} quarantined offline lesson(s) in outbox/quarantine"
+            flags.append(msg)
+            anti_drift.append(msg)
+
     return {
         "repo": repo.name,
         "bootstrap_bytes": total,
@@ -486,6 +698,11 @@ def survey(repo: Path, fetch: bool = True) -> dict:
         "dream": dream,
         "clone": clone,
         "lessons": lessons,
+        "profile_state": profile_state,
+        "legacy_scripts": legacy_scripts,
+        "demotion_candidates": demotions,
+        "host_drift": host_drift,
+        "anti_drift": anti_drift,
         "flags": flags,
     }
 
@@ -505,14 +722,20 @@ def is_repository_root(child: Path) -> bool:
     return bool(toplevel) and Path(toplevel).resolve() == child.resolve()
 
 
-def collect(root: Path, fetch: bool = True) -> list[dict]:
+def collect(
+    root: Path,
+    fetch: bool = True,
+    *,
+    home_dir: Path | None = None,
+    outbox_dir: Path | None = None,
+) -> list[dict]:
     rows = []
     for child in sorted(root.iterdir()):
         if not child.is_dir() or child.name.lower() in HARD_EXCLUDE:
             continue
         if not is_repository_root(child):
             continue
-        rows.append(survey(child, fetch=fetch))
+        rows.append(survey(child, fetch=fetch, home_dir=home_dir, outbox_dir=outbox_dir))
     return rows
 
 
@@ -564,6 +787,14 @@ def render(rows: list[dict]) -> str:
                 lines.append(f"  - {flag}")
     else:
         lines += ["", "Nothing flagged this week."]
+
+    drift_rows = [r for r in rows if r.get("anti_drift")]
+    if drift_rows:
+        lines += ["", "## Anti-drift & rule-demotion audit", ""]
+        for r in drift_rows:
+            lines.append(f"- **{r['repo']}**")
+            for note in r["anti_drift"]:
+                lines.append(f"  - {note}")
 
     lines += [
         "",
@@ -689,6 +920,18 @@ def main() -> int:
         default=MIN_SURVEYED_REPOS,
         help="fail rather than report a clean fleet when fewer than this were surveyed",
     )
+    parser.add_argument(
+        "--home",
+        type=Path,
+        default=Path.home(),
+        help="home directory for dual-harness sync drift check",
+    )
+    parser.add_argument(
+        "--outbox-dir",
+        type=Path,
+        default=DEFAULT_OUTBOX_DIR,
+        help="offline lesson outbox directory to inspect for pending items",
+    )
     args = parser.parse_args()
 
     root = Path(args.root).expanduser()
@@ -707,7 +950,12 @@ def main() -> int:
         write_heartbeat(args.heartbeat, repos_checked=0, vacuous=True)
         return 1
 
-    rows = collect(root, fetch=not args.no_fetch)
+    rows = collect(
+        root,
+        fetch=not args.no_fetch,
+        home_dir=args.home.expanduser().resolve(),
+        outbox_dir=args.outbox_dir.expanduser().resolve(),
+    )
     if not rows:
         print(f"FAIL: no git repositories found under {root}")
         # Without this the previous week's `vacuous: false` heartbeat stays on disk and a

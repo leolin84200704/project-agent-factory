@@ -18,6 +18,7 @@
 | `memory-scoring` | `2.0.0` | `semi-reversible` | `framework/scripts/memory_scoring.py` | paf score and nightly dream Phase 4 | paf score, nightly dream pipelines, all memory-agent and code-agent instances |
 | `model-router` | `1.1.0` | `reversible` | `framework/scripts/model_router.py` | paf select-model and every paf_watcher consensus round | paf select-model, paf_watcher.py, factcheck.py |
 | `propose-lesson` | `1.0.0` | `semi-reversible` | `tools/propose-lesson/propose_lesson.py` | proposing a universal lesson from any agent instance via paf propose-lesson | paf propose-lesson CLI, paf dream consolidation runs |
+| `sync` | `1.0.0` | `reversible` | `tools/sync/sync_machine.py` | syncing a machine after pulling project-agent-factory or auditing host drift via paf sync | paf sync CLI, cross-machine setup and drift checks |
 
 ## Skills (`skills/*/SKILL.md`)
 

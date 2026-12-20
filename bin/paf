@@ -21,6 +21,7 @@ Commands:
   paf tests-fail-on-base  Prove new/modified tests fail on the base commit and pass on head
   paf dream            Run unified 6-phase incremental memory consolidation for an agent instance
   paf propose-lesson   Submit a cross-instance lesson via an ephemeral worktree PR (or offline outbox)
+  paf sync             Synchronize and check dual-harness bootstrap files, git hooksPath, outbox, and launchd
   paf audit            Audit agent/product repos for manifest, `.agent-verify.json`, script drift, and index bloat
   paf garden           Run codebase hygiene checks (dune_lint, stale merged branches, unmerged proposals)
 """
@@ -51,6 +52,7 @@ FACTCHECK_PATH = FACTORY_ROOT / "framework" / "scripts" / "factcheck.py"
 TESTS_FAIL_ON_BASE_PATH = FACTORY_ROOT / "framework" / "scripts" / "tests_fail_on_base.py"
 DREAM_ENGINE_PATH = FACTORY_ROOT / "tools" / "dream" / "dream_engine.py"
 PROPOSE_LESSON_PATH = FACTORY_ROOT / "tools" / "propose-lesson" / "propose_lesson.py"
+SYNC_MACHINE_PATH = FACTORY_ROOT / "tools" / "sync" / "sync_machine.py"
 DUNE_LINT_PATH = FACTORY_ROOT / "framework" / "checks" / "dune_lint.py"
 GIT_BIN = "/usr/bin/git" if os.path.isfile("/usr/bin/git") else "git"
 RESTRICTED_PRIVATE_REPO = "mind" + "-" + "state"
@@ -2538,6 +2540,22 @@ def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
 
 
+AUDIT_LEGACY_SCRIPTS = (
+    "dream.md",
+    "eval.py",
+    "extract-failures.py",
+    "extract-rules.py",
+    "agent-metrics.py",
+    "run-regression.py",
+    "sweep-urgency.py",
+)
+AUDIT_HOT_LESSONS_RE = re.compile(
+    r"<!--\s*hot-lessons:begin\s*-->(.*?)<!--\s*hot-lessons:end\s*-->",
+    re.DOTALL | re.IGNORECASE,
+)
+AUDIT_ENFORCED_BY_RE = re.compile(r"\benforced-by\s*:", re.IGNORECASE)
+
+
 def cmd_audit(args: argparse.Namespace) -> int:
     ws = args.workspace.expanduser().resolve()
     canonical_ms_hash = _sha256_file(MEMORY_SCORING_PATH)
@@ -2555,9 +2573,12 @@ def cmd_audit(args: argparse.Namespace) -> int:
                     "restricted": True,
                     "has_manifest": manifest_only.is_file(),
                     "has_instance_cfg": None,
+                    "profile": "private-boundary",
                     "has_verify_cfg": None,
                     "has_ci": None,
                     "scoring_status": "private-boundary",
+                    "legacy_scripts": None,
+                    "demotion_candidates": None,
                     "max_index_bytes": None,
                     "proposals_count": None,
                 }
@@ -2565,8 +2586,10 @@ def cmd_audit(args: argparse.Namespace) -> int:
             continue
 
         has_git = (child / ".git").exists()
-        has_manifest = (child / ".agent-factory" / "manifest.json").is_file()
-        has_instance = (child / ".agent-factory" / "instance.json").is_file()
+        manifest_path = child / ".agent-factory" / "manifest.json"
+        has_manifest = manifest_path.is_file()
+        inst_path = child / ".agent-factory" / "instance.json"
+        has_instance = inst_path.is_file()
         has_verify = (child / ".agent-verify.json").is_file()
         has_ci = (child / ".github" / "workflows").is_dir() and any(
             (child / ".github" / "workflows").glob("*.y*ml")
@@ -2574,6 +2597,27 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
         if not (has_git or has_manifest or has_verify):
             continue
+
+        is_factory_repo = False
+        if has_manifest:
+            try:
+                m_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                is_factory_repo = isinstance(m_data, dict) and "factory" in m_data
+            except (OSError, ValueError):
+                is_factory_repo = False
+
+        profile_val = "-"
+        if has_instance:
+            try:
+                i_data = json.loads(inst_path.read_text(encoding="utf-8"))
+                raw_prof = i_data.get("profile") if isinstance(i_data, dict) else None
+                profile_val = (
+                    raw_prof.strip()
+                    if isinstance(raw_prof, str) and raw_prof.strip() in ("personal", "engineering")
+                    else "MISSING"
+                )
+            except (OSError, ValueError):
+                profile_val = "INVALID"
 
         ms_candidate = child / "scripts" / "memory_scoring.py"
         if child == FACTORY_ROOT:
@@ -2589,6 +2633,37 @@ def cmd_audit(args: argparse.Namespace) -> int:
                 scoring_status = "canonical" if h == canonical_ms_hash else f"DRIFT({h})"
         else:
             scoring_status = "-"
+
+        legacy_scripts: list[str] = []
+        if not is_factory_repo and (child / "scripts").is_dir():
+            for entry in sorted((child / "scripts").iterdir()):
+                if entry.is_symlink() or not entry.is_file():
+                    continue
+                if entry.name in AUDIT_LEGACY_SCRIPTS:
+                    legacy_scripts.append(entry.name)
+                elif entry.name == "run-dream.sh":
+                    rtxt = entry.read_text(encoding="utf-8", errors="ignore")
+                    if "paf" not in rtxt and "dream_engine.py" not in rtxt:
+                        legacy_scripts.append(entry.name)
+
+        demotion_count = 0
+        claude_md = child / "CLAUDE.md"
+        if claude_md.is_file():
+            ctxt = claude_md.read_text(encoding="utf-8", errors="ignore")
+            hm = AUDIT_HOT_LESSONS_RE.search(ctxt)
+            if hm:
+                demotion_count += sum(
+                    1 for ln in hm.group(1).splitlines() if AUDIT_ENFORCED_BY_RE.search(ln)
+                )
+        if is_factory_repo:
+            for p_rel in ("profiles/personal.md", "profiles/engineering.md"):
+                p_file = child / p_rel
+                if p_file.is_file():
+                    demotion_count += sum(
+                        1
+                        for ln in p_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+                        if AUDIT_ENFORCED_BY_RE.search(ln)
+                    )
 
         index_candidates = [
             child / "short-term-memory" / "_index.md",
@@ -2613,9 +2688,12 @@ def cmd_audit(args: argparse.Namespace) -> int:
                 "has_git": has_git,
                 "has_manifest": has_manifest,
                 "has_instance_cfg": has_instance,
+                "profile": profile_val,
                 "has_verify_cfg": has_verify,
                 "has_ci": has_ci,
                 "scoring_status": scoring_status,
+                "legacy_scripts": legacy_scripts,
+                "demotion_candidates": demotion_count,
                 "max_index_bytes": max_idx,
                 "proposals_count": prop_count,
             }
@@ -2626,26 +2704,44 @@ def cmd_audit(args: argparse.Namespace) -> int:
         return 0
 
     header = (
-        f"{'Repo':<32} {'Git':<4} {'Manif':<6} {'Verif':<6} {'CI':<4} "
-        f"{'Scoring':<20} {'MaxIdx(B)':<10} {'Props':<5}"
+        f"{'Repo':<32} {'Git':<4} {'Prof':<12} {'Verif':<6} {'CI':<4} "
+        f"{'Scoring':<20} {'Leg':<4} {'Dem':<4} {'MaxIdx(B)':<10} {'Props':<5}"
     )
     print(header)
     print("-" * len(header))
     for r in rows:
         if r["restricted"]:
             print(
-                f"{r['name']:<32} {'-':<4} {str(r['has_manifest']):<6} {'-':<6} {'-':<4} "
-                f"{'private-boundary':<20} {'-':<10} {'-':<5}"
+                f"{r['name']:<32} {'-':<4} {'private':<12} {'-':<6} {'-':<4} "
+                f"{'private-boundary':<20} {'-':<4} {'-':<4} {'-':<10} {'-':<5}"
             )
             continue
         print(
             f"{r['name']:<32} {'Y' if r['has_git'] else 'N':<4} "
-            f"{'Y' if r['has_manifest'] else 'N':<6} "
+            f"{str(r['profile']):<12} "
             f"{'Y' if r['has_verify_cfg'] else 'N':<6} "
             f"{'Y' if r['has_ci'] else 'N':<4} "
             f"{r['scoring_status']:<20} "
+            f"{len(r['legacy_scripts']):<4} "
+            f"{r['demotion_candidates']:<4} "
             f"{r['max_index_bytes']:<10} {r['proposals_count']:<5}"
         )
+
+    sm = _load_module("sync_machine", SYNC_MACHINE_PATH)
+    sync_ok, sync_rep = sm.sync_machine(
+        FACTORY_ROOT,
+        args.home.expanduser().resolve(),
+        check_only=True,
+        outbox_dir=args.outbox_dir.expanduser().resolve(),
+        skip_launchd=True,
+    )
+    ob = sync_rep["outbox"]
+    print(
+        f"\nHost drift check: harnesses={'OK' if sync_rep['harnesses']['ok'] else 'DRIFT'} | "
+        f"hooksPath={'OK' if sync_rep['git_hooks']['in_sync'] else 'DRIFT'} | "
+        f"outbox_pending={ob['pending_count']} quarantined={ob['quarantined_count']} "
+        f"(overall={'OK' if sync_ok else 'DRIFT'})"
+    )
     return 0
 
 
@@ -3030,12 +3126,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="submit a cross-instance lesson via ephemeral worktree PR or offline outbox",
         add_help=False,
     )
+    sub.add_parser(
+        "sync",
+        help="synchronize and verify dual-harness bootstrap files, git hooksPath, outbox, and launchd",
+        add_help=False,
+    )
 
     s_aud = sub.add_parser("audit", help="audit agent and product repos across workspace")
     s_aud.add_argument(
         "--workspace",
         type=Path,
         default=FACTORY_ROOT.parent,
+    )
+    s_aud.add_argument("--home", type=Path, default=Path.home())
+    s_aud.add_argument(
+        "--outbox-dir",
+        type=Path,
+        default=Path.home() / ".local" / "state" / "paf" / "outbox",
     )
     s_aud.add_argument("--json", action="store_true")
     s_aud.set_defaults(func=cmd_audit)
@@ -3059,6 +3166,8 @@ def main(argv: list[str] | None = None) -> int:
         return int(_load_module("dream_engine", DREAM_ENGINE_PATH).main(raw[1:]))
     if raw and raw[0] == "propose-lesson":
         return int(_load_module("propose_lesson", PROPOSE_LESSON_PATH).main(raw[1:]))
+    if raw and raw[0] == "sync":
+        return int(_load_module("sync_machine", SYNC_MACHINE_PATH).main(raw[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args))
