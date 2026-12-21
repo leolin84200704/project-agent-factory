@@ -426,6 +426,19 @@ class TestRuleHygiene(unittest.TestCase):
         self.assertEqual(r_notbl.returncode, 1)
         self.assertIn("has no lifecycle table", r_notbl.stdout)
 
+        # Misspelled expiry header fails closed, and 2-dash separators parse cleanly.
+        typo_map = (
+            "# Feature Map\n\n"
+            "| Script | Purpose | Run When | Retire When | Expires |\n"
+            "|--|--|--|--|--|\n"
+            "| `scripts/sync_board.py` | Sync board. | Daily | Replaced | \u2014 |\n"
+            "| `scripts/temp_fix.sh` | Temp fix. | Manual | Done | 2026-12-01 |\n"
+        )
+        (repo / "FEATURE_MAP.md").write_text(typo_map, encoding="utf-8")
+        r_typo = self._run(repo, "--today", "2026-12-30")
+        self.assertEqual(r_typo.returncode, 1)
+        self.assertIn("misspelled expiry column header 'Expires'", r_typo.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -375,7 +375,10 @@ def prepare_worktrees(
 
 def cleanup_worktrees(created: list[tuple[Path, Path]], run_root: Path) -> None:
     """Remove only the worktrees and per-run subdirectory created for this run."""
+    touched_repos: list[Path] = []
     for repo_path, wt_path in reversed(created):
+        if repo_path not in touched_repos:
+            touched_repos.append(repo_path)
         subprocess.run(
             ["git", "-C", str(repo_path), "worktree", "remove", "--force", str(wt_path)],
             capture_output=True,
@@ -384,6 +387,13 @@ def cleanup_worktrees(created: list[tuple[Path, Path]], run_root: Path) -> None:
         )
     if run_root.exists() and run_root.name.startswith(RUN_DIR_PREFIX):
         shutil.rmtree(run_root, ignore_errors=True)
+    for repo_path in touched_repos:
+        subprocess.run(
+            ["git", "-C", str(repo_path), "worktree", "prune"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
 
 
 def run_llm_case(
@@ -405,7 +415,7 @@ def run_llm_case(
     env = build_clean_env(backend)
 
     if backend == "claude":
-        # --strict-mcp-config avoids loading unrelated user MCP tool schemas into context.
+        # --strict-mcp-config + empty --mcp-config prevents loading unrelated user MCP tool schemas.
         cmd = [
             binary,
             "-p",
@@ -415,7 +425,11 @@ def run_llm_case(
             effort,
             "--output-format",
             "json",
+            "--setting-sources",
+            "user",
             "--strict-mcp-config",
+            "--mcp-config",
+            '{"mcpServers":{}}',
             "--tools",
             "Read,Glob,Grep",
             "--allowedTools",
@@ -656,35 +670,43 @@ def summarize_results(
     regressions: list[dict[str, Any]] = []
     improvements: list[dict[str, Any]] = []
     both_failed: list[dict[str, Any]] = []
+    missing_arms: list[dict[str, Any]] = []
     for case_id, pair in by_pair.items():
         bef = pair.get("before")
         aft = pair.get("after")
-        if bef and aft:
-            if bef.passed and not aft.passed:
-                regressions.append({
-                    "case_id": case_id,
-                    "repo": aft.repo,
-                    "title": aft.title,
-                    "failed_assertions": aft.failed_assertions,
-                    "error": aft.error,
-                })
-            elif not bef.passed and aft.passed:
-                improvements.append({
-                    "case_id": case_id,
-                    "repo": aft.repo,
-                    "title": aft.title,
-                    "before_failed_assertions": bef.failed_assertions,
-                })
-            elif not bef.passed and not aft.passed:
-                both_failed.append({
-                    "case_id": case_id,
-                    "repo": aft.repo,
-                    "title": aft.title,
-                    "before_failed_assertions": bef.failed_assertions,
-                    "after_failed_assertions": aft.failed_assertions,
-                    "before_error": bef.error,
-                    "after_error": aft.error,
-                })
+        if bef is None or aft is None:
+            present = bef or aft
+            missing_arms.append({
+                "case_id": case_id,
+                "repo": present.repo if present else "",
+                "missing_arm": "before" if bef is None else "after",
+            })
+            continue
+        if bef.passed and not aft.passed:
+            regressions.append({
+                "case_id": case_id,
+                "repo": aft.repo,
+                "title": aft.title,
+                "failed_assertions": aft.failed_assertions,
+                "error": aft.error,
+            })
+        elif not bef.passed and aft.passed:
+            improvements.append({
+                "case_id": case_id,
+                "repo": aft.repo,
+                "title": aft.title,
+                "before_failed_assertions": bef.failed_assertions,
+            })
+        elif not bef.passed and not aft.passed:
+            both_failed.append({
+                "case_id": case_id,
+                "repo": aft.repo,
+                "title": aft.title,
+                "before_failed_assertions": bef.failed_assertions,
+                "after_failed_assertions": aft.failed_assertions,
+                "before_error": bef.error,
+                "after_error": aft.error,
+            })
 
     def _agg_arm(items: list[RunResult]) -> dict[str, Any]:
         total = len(items)
@@ -732,6 +754,8 @@ def summarize_results(
     gate_reasons: list[str] = []
     if total_cases == 0:
         gate_reasons.append("zero cases executed")
+    if missing_arms:
+        gate_reasons.append(f"{len(missing_arms)} case(s) missing an arm")
     if regressions:
         gate_reasons.append(f"{len(regressions)} regression(s)")
     if bef_all["errors"] > 0 or aft_all["errors"] > 0:
@@ -752,6 +776,7 @@ def summarize_results(
         "before_errors": bef_all["errors"],
         "after_errors": aft_all["errors"],
         "both_failed_count": len(both_failed),
+        "missing_arms_count": len(missing_arms),
     }
 
     overall = {
@@ -760,6 +785,7 @@ def summarize_results(
         "regressions": len(regressions),
         "improvements": len(improvements),
         "both_failed": len(both_failed),
+        "missing_arms": len(missing_arms),
     }
     return {
         "gate": gate,
@@ -768,6 +794,7 @@ def summarize_results(
         "regressions": regressions,
         "improvements": improvements,
         "both_failed": both_failed,
+        "missing_arms": missing_arms,
     }
 
 
@@ -847,7 +874,7 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
     lines.extend([
         "## Per-Repo & Overall Summary",
         "",
-        "LLM averages (Turns, Tool Calls, Input+Cache Tokens, Cost, Median Latency) are computed over LLM cases only so deterministic offline command checks do not skew token/latency averages.",
+        "LLM averages (Turns, Tool Calls, Input+Cache Tokens, Cost, Median Latency) are computed over LLM cases only; for `--backend claude` JSON output, Tool Calls is a turn-derived lower bound (`max(0, turns - 1)`).",
         "",
         "| Repo (Before -> After SHA) | Pass Rate (B -> A) | Regressions | Avg Turns (B -> A) | Avg Tools (B -> A) | Avg Input+Cache Tok (B -> A, Delta) | Avg Cost (B -> A) | Median Latency (B -> A, Delta) |",
         "|---|---|---|---|---|---|---|---|",
@@ -991,7 +1018,7 @@ def main(argv: list[str] | None = None) -> int:
             repos_root=repos_root,
             allow_identical_sha=args.allow_identical_sha,
         )
-    except ValueError as exc:
+    except (ValueError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 

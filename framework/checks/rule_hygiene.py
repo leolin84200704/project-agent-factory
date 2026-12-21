@@ -33,7 +33,7 @@ ENFORCED_BY_RE = re.compile(r"\benforced-by\s*:", re.IGNORECASE)
 LIST_ITEM_RE = re.compile(r"^(?:[-*]|\d+\.)\s+")
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MD_LINK_RE = re.compile(r"^\[[^\]]*\]\(([^)]+)\)$")
-MD_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
+MD_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$")
 LIFECYCLE_PLACEHOLDERS = {"tbd", "todo", "n/a", "na", "none", "-", "\u2014", "unknown"}
 DEFAULT_SCRIPT_EXTS = (".py", ".sh", ".js", ".ts", ".mjs", ".cjs")
 DEFAULT_IGNORE_GLOBS = (
@@ -150,7 +150,8 @@ def _parse_feature_map_gadgets(
     n = len(lines)
     while i + 1 < n:
         if "|" in lines[i] and MD_SEP_RE.match(lines[i + 1]):
-            headers = [_norm_key(c) for c in _split_md_row(lines[i])]
+            raw_headers = _split_md_row(lines[i])
+            headers = [_norm_key(c) for c in raw_headers]
             path_col = next((idx for idx, h in enumerate(headers) if h in ("path", "script", "file", "gadget")), None)
             purpose_col = next((idx for idx, h in enumerate(headers) if h == "purpose"), None)
             run_col = next((idx for idx, h in enumerate(headers) if h == "run_when"), None)
@@ -159,6 +160,12 @@ def _parse_feature_map_gadgets(
             shim_col = next((idx for idx, h in enumerate(headers) if h in ("thin_shim", "shim")), None)
             if None not in (path_col, purpose_col, run_col, retire_col):
                 tables_found += 1
+                for idx, h in enumerate(headers):
+                    if h.startswith("expire") and h != "expires_on":
+                        problems.append(
+                            f"gadget_lifecycle: {clean_rel}:{i + 1}: misspelled expiry column header "
+                            f"{raw_headers[idx]!r}; use 'Expires On'"
+                        )
                 i += 2
                 while i < n and "|" in lines[i] and lines[i].strip():
                     cells = _split_md_row(lines[i])

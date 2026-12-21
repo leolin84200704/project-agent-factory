@@ -60,6 +60,8 @@ class TestAbBenchmarkRunner(unittest.TestCase):
             self.assertNotIn("/Users/", cfg["repo_path"])
             self.assertIsInstance(cfg["before_ref"], str)
             self.assertIsInstance(cfg["after_ref"], str)
+            self.assertRegex(cfg["before_ref"], r"^[0-9a-f]{40}$")
+            self.assertRegex(cfg["after_ref"], r"^[0-9a-f]{40}$")
             self.assertNotEqual(cfg["before_ref"], cfg["after_ref"])
             counts[repo_name] = 0
         for case in suite["cases"]:
@@ -240,6 +242,18 @@ class TestAbBenchmarkRunner(unittest.TestCase):
             ])
             self.assertEqual(rc_override, 0)
 
+            bad_ref_suite = json.loads(json.dumps(suite))
+            bad_ref_suite["repos"]["repo1"]["after_ref"] = "0000000000000000000000000000000000000000"
+            bad_suite_file = root / "bad_suite.json"
+            bad_suite_file.write_text(json.dumps(bad_ref_suite), encoding="utf-8")
+            rc_bad_ref = runner.main([
+                "--suite", str(bad_suite_file),
+                "--repos-root", str(root / "repos"),
+                "--worktree-root", str(wt_parent),
+                "--output-dir", str(out_dir),
+            ])
+            self.assertEqual(rc_bad_ref, 2)
+
     def test_gate_fails_closed_on_both_arms_fail_and_execution_errors(self) -> None:
         both_fail_runs = [
             runner.RunResult(
@@ -282,6 +296,17 @@ class TestAbBenchmarkRunner(unittest.TestCase):
         summary_err = runner.summarize_results(err_runs)
         self.assertFalse(summary_err["gate"]["passed"])
         self.assertEqual(summary_err["gate"]["before_errors"], 1)
+
+        single_arm_runs = [
+            runner.RunResult(
+                case_id="c1", repo="r1", title="T1", kind="llm", arm="before", sha="aaaa1111",
+                backend="claude", model="m", effort="low", passed=True,
+            ),
+        ]
+        summary_single = runner.summarize_results(single_arm_runs)
+        self.assertFalse(summary_single["gate"]["passed"])
+        self.assertEqual(summary_single["gate"]["missing_arms_count"], 1)
+        self.assertTrue(any("missing an arm" in r for r in summary_single["gate"]["reasons"]))
 
         # End-to-end main() returns exit 1 when both arms fail via command case.
         with tempfile.TemporaryDirectory(prefix="ab-gate-e2e-") as tmp:
@@ -377,7 +402,11 @@ print(json.dumps({{
             self.assertEqual(res.total_input_tokens, 1050)
             self.assertEqual(res.tool_calls, 2)
             argv = json.loads(argv_file.read_text(encoding="utf-8"))
+            self.assertIn("--setting-sources", argv)
+            self.assertIn("user", argv)
             self.assertIn("--strict-mcp-config", argv)
+            self.assertIn("--mcp-config", argv)
+            self.assertIn('{"mcpServers":{}}', argv)
             self.assertIn("--no-session-persistence", argv)
             self.assertIn("dontAsk", argv)
             self.assertNotIn("bypassPermissions", argv)
