@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import difflib
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,7 +22,9 @@ DEFAULT_COMPRESS_AFTER_DAYS = 7
 DEFAULT_MAX_RETENTION_RATIO = 0.25
 DEFAULT_MAX_COMPRESS_RETRIES = 2
 DEFAULT_PEER_TIMEOUT_SEC = 300
+DEFAULT_PEER_SLOT_MAX_WAIT_SEC = 600
 MAX_DIFF_CHARS = 40000
+WATCHER_PATH = Path(__file__).resolve().parents[2] / "framework" / "scripts" / "paf_watcher.py"
 
 TICKET_RE = re.compile(r"\b[A-Z]{2,10}-\d+\b")
 PR_REF_RE = re.compile(r"\bPR\s*#\d+\b")
@@ -37,26 +42,18 @@ DECISION_IDENT_RE = re.compile(
 JOURNAL_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})-(.+)\.md$")
 BULLET_RE = re.compile(r"^\s*(?:[-*]|\d+\.)\s+(.*)$")
 
-SCRUBBED_ENV_KEYS = frozenset(
-    {
-        "AGY_CONVERSATION_ID",
-        "ANTIGRAVITY_CONVERSATION_ID",
-        "CLAUDECODE",
-        "CLAUDE_SESSION_ID",
-        "CLAUDE_CODE_ENTRYPOINT",
-        "CLAUDE_CODE_SSE_PORT",
-        "PAF_SESSION_ID",
-        "GH_TOKEN",
-        "GITHUB_TOKEN",
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_PREFIX",
-    }
-)
+
+def _watcher() -> Any:
+    name = "paf_watcher_for_dream"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, WATCHER_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot load paf_watcher from {WATCHER_PATH}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 PEER_VERDICT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -524,7 +521,7 @@ def build_diff_text(
     after_snapshot: dict[str, str],
 ) -> str:
     if (agent_root / ".git").exists():
-        env = {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV_KEYS}
+        env = _watcher()._clean_git_env()
         proc = subprocess.run(
             ["git", "-C", str(agent_root), "diff", "--no-color"],
             capture_output=True,
@@ -552,23 +549,11 @@ def build_diff_text(
 
 
 def _sanitized_peer_env(peer_family: str) -> dict[str, str]:
-    env = dict(os.environ)
+    env = _watcher()._scrubbed_reviewer_env(peer_family)
     for k in list(env.keys()):
         up = k.upper()
-        if (
-            up in SCRUBBED_ENV_KEYS
-            or up.startswith("PAF_CONSENSUS_KEY")
-            or up.startswith("ANTIGRAVITY_")
-            or up.startswith("AGY_")
-        ):
+        if up.startswith("ANTIGRAVITY_") or up.startswith("AGY_"):
             env.pop(k, None)
-        elif peer_family == "gemini" and up.startswith("ANTHROPIC_"):
-            env.pop(k, None)
-        elif peer_family == "claude" and (up.startswith("GEMINI_") or up == "GOOGLE_API_KEY"):
-            env.pop(k, None)
-    if peer_family == "claude":
-        env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
-        env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "1"
     return env
 
 
@@ -624,26 +609,6 @@ def _extract_verdict_dict(stdout: str) -> dict[str, Any] | None:
     return None
 
 
-def _agy_confinement_settings(key_file: Path | None = None) -> str:
-    raw: list[Path] = [Path.home() / ".config" / "paf" / "consensus.key"]
-    env_val = (os.environ.get("PAF_CONSENSUS_KEY_FILE") or "").strip()
-    if env_val:
-        raw.append(Path(env_val))
-    if key_file is not None:
-        raw.append(Path(key_file))
-    paths: list[str] = []
-    for rp in raw:
-        given = Path(os.path.abspath(os.path.expanduser(str(rp))))
-        for cand in (given, given.resolve()):
-            lock_cand = cand.with_name(f".{cand.name}.lock")
-            for item in (cand, lock_cand):
-                sp = str(item)
-                if sp not in paths:
-                    paths.append(sp)
-    deny = [f"{act}({sp})" for sp in paths for act in ("read_file", "write_file")]
-    return json.dumps({"permissions": {"deny": deny}}, separators=(",", ":"))
-
-
 def verify_dream_with_peer_model(
     agent_root: Path,
     *,
@@ -655,6 +620,7 @@ def verify_dream_with_peer_model(
     peer_model: str | None = None,
     peer_effort: str | None = None,
     timeout_sec: int = DEFAULT_PEER_TIMEOUT_SEC,
+    slot_max_wait_sec: float | None = None,
 ) -> PeerVerdict:
     """Verify dream consolidation using the opposite model family; fails closed on error."""
     runner_norm = (dream_runner or "claude").strip().lower()
@@ -692,6 +658,7 @@ def verify_dream_with_peer_model(
         '{"verdict":"approve"|"reject","missing_invariants":[...],"distortions":[...],"reason":"..."}'
     )
     schema_str = json.dumps(PEER_VERDICT_SCHEMA, separators=(",", ":"))
+    pw = _watcher()
 
     if peer_family == "gemini":
         cmd = [
@@ -703,7 +670,7 @@ def verify_dream_with_peer_model(
             "--disable-slash-commands",
             "--sandbox",
             "--settings",
-            _agy_confinement_settings(),
+            pw._agy_confinement_settings(None, allow_write=True),
         ]
         if peer_model:
             cmd.extend(["--model", peer_model])
@@ -737,17 +704,35 @@ def verify_dream_with_peer_model(
         if peer_effort:
             cmd.extend(["--effort", peer_effort])
 
+    wait_limit = (
+        min(timeout_sec, DEFAULT_PEER_SLOT_MAX_WAIT_SEC)
+        if slot_max_wait_sec is None
+        else slot_max_wait_sec
+    )
     try:
         with tempfile.TemporaryDirectory(prefix="paf-dream-peer-") as empty_dir:
-            proc = subprocess.run(
-                cmd,
-                cwd=empty_dir,
-                env=_sanitized_peer_env(peer_family),
-                capture_output=True,
-                text=True,
-                timeout=timeout_sec,
-                check=False,
+            slot_ctx = (
+                pw._agy_slot(max_wait_sec=wait_limit)
+                if peer_family == "gemini"
+                else contextlib.nullcontext()
             )
+            with slot_ctx:
+                proc = subprocess.run(
+                    cmd,
+                    cwd=empty_dir,
+                    env=_sanitized_peer_env(peer_family),
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_sec,
+                    check=False,
+                )
+    except pw.ReviewerOutageError as exc:
+        return PeerVerdict(
+            approved=False,
+            verdict="reject",
+            peer_family=peer_family,
+            reason=f"peer verifier ({peer_family}) slot unavailable: {exc}",
+        )
     except subprocess.TimeoutExpired:
         return PeerVerdict(
             approved=False,

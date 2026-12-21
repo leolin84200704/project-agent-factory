@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import fcntl
 import importlib.util
 import io
 import json
@@ -13,6 +14,8 @@ import shutil
 import stat
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -68,8 +71,14 @@ SAMPLE_JOURNAL = (
 class TestCompressionGate(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="dream-cg-test-"))
+        self._prev_agy_lock = os.environ.get("PAF_AGY_LOCK")
+        os.environ["PAF_AGY_LOCK"] = str(self.tmp / "agy.lock")
 
     def tearDown(self) -> None:
+        if self._prev_agy_lock is None:
+            os.environ.pop("PAF_AGY_LOCK", None)
+        else:
+            os.environ["PAF_AGY_LOCK"] = self._prev_agy_lock
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _make_instance(self, *, dream_cfg: dict | None = None) -> Path:
@@ -451,6 +460,109 @@ class TestCompressionGate(unittest.TestCase):
         hb_fail = json.loads((root2 / "logs" / ".dream-heartbeat.json").read_text(encoding="utf-8"))
         self.assertEqual(hb_fail["status"], "failed")
         mock_notify.assert_called_once()
+
+    def test_agy_peer_slot_serialization_and_timeout_fail_closed(self) -> None:
+        root = self._make_instance()
+        dummy_gate = cg.GateResult(True, 2000, 300, 0.15, 0.25, ["VP-19145"], [], [], [])
+        lock_path = self.tmp / "slot-test.lock"
+        event_log = self.tmp / "slot-events.log"
+        invoked_marker = self.tmp / "should-not-run.flag"
+
+        fake_agy = write_executable(
+            self.tmp / "slot-fake-agy",
+            "#!/usr/bin/env python3\n"
+            "import json\n"
+            "from pathlib import Path\n"
+            f"with open({str(event_log)!r}, 'a', encoding='utf-8') as fh:\n"
+            "    fh.write('peer_start\\n')\n"
+            "print(json.dumps({'structured_output': {\n"
+            "    'verdict': 'approve', 'missing_invariants': [], 'distortions': [], 'reason': 'ok'\n"
+            "}}))\n",
+        )
+        marker_agy = write_executable(
+            self.tmp / "marker-fake-agy",
+            "#!/usr/bin/env python3\n"
+            "import json\n"
+            "from pathlib import Path\n"
+            f"Path({str(invoked_marker)!r}).write_text('ran', encoding='utf-8')\n"
+            "print(json.dumps({'structured_output': {\n"
+            "    'verdict': 'approve', 'missing_invariants': [], 'distortions': [], 'reason': 'ok'\n"
+            "}}))\n",
+        )
+
+        pw = cg._watcher()
+        with (
+            mock.patch.dict(os.environ, {"PAF_AGY_LOCK": str(lock_path)}),
+            mock.patch.object(pw, "AGY_QUEUE_POLL_SEC", 0.05),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            acquired = threading.Event()
+
+            def hold_lock(duration: float, record: bool) -> None:
+                with open(lock_path, "a+", encoding="utf-8") as fh:
+                    fcntl.flock(fh, fcntl.LOCK_EX)
+                    try:
+                        if record:
+                            with open(event_log, "a", encoding="utf-8") as ef:
+                                ef.write("holder_start\n")
+                        acquired.set()
+                        time.sleep(duration)
+                        if record:
+                            with open(event_log, "a", encoding="utf-8") as ef:
+                                ef.write("holder_end\n")
+                    finally:
+                        fcntl.flock(fh, fcntl.LOCK_UN)
+
+            t1 = threading.Thread(target=hold_lock, args=(0.5, True))
+            t1.start()
+            self.assertTrue(acquired.wait(timeout=2.0))
+            v_wait = cg.verify_dream_with_peer_model(
+                root,
+                diff_text="+VP-19145",
+                hard_entities=["VP-19145"],
+                gate_result=dummy_gate,
+                dream_runner="claude",
+                peer_bin=str(fake_agy),
+                slot_max_wait_sec=5.0,
+            )
+            t1.join(timeout=3.0)
+            self.assertTrue(v_wait.approved, v_wait.reason)
+            self.assertEqual(
+                event_log.read_text(encoding="utf-8").splitlines(),
+                ["holder_start", "holder_end", "peer_start"],
+            )
+
+            acquired.clear()
+            t2 = threading.Thread(target=hold_lock, args=(0.8, False))
+            t2.start()
+            self.assertTrue(acquired.wait(timeout=2.0))
+            v_timeout = cg.verify_dream_with_peer_model(
+                root,
+                diff_text="+VP-19145",
+                hard_entities=["VP-19145"],
+                gate_result=dummy_gate,
+                dream_runner="claude",
+                peer_bin=str(marker_agy),
+                slot_max_wait_sec=0.2,
+            )
+            self.assertFalse(v_timeout.approved)
+            self.assertEqual(v_timeout.verdict, "reject")
+            self.assertIn("slot unavailable", v_timeout.reason)
+            self.assertIn("agy queue", v_timeout.reason)
+            self.assertFalse(invoked_marker.exists())
+            t2.join(timeout=3.0)
+
+            v_after = cg.verify_dream_with_peer_model(
+                root,
+                diff_text="+VP-19145",
+                hard_entities=["VP-19145"],
+                gate_result=dummy_gate,
+                dream_runner="claude",
+                peer_bin=str(marker_agy),
+                slot_max_wait_sec=1.0,
+            )
+            self.assertTrue(v_after.approved, v_after.reason)
+            self.assertTrue(invoked_marker.exists())
 
 
 if __name__ == "__main__":
