@@ -9,6 +9,7 @@ forbidden legacy paths, and incident-narrative bans declared under
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -206,6 +207,23 @@ def check_rule_hygiene(repo: Path) -> tuple[bool, list[str]]:
                             problems.append(
                                 f"{rel} ({hdr[:50]}): section size {sec_bytes:,} bytes exceeds {max_sec_b:,}"
                             )
+
+    if "journal" in hygiene and hygiene["journal"] is not None:
+        journal_cfg = hygiene["journal"]
+        if not isinstance(journal_cfg, dict):
+            problems.append("`rule_hygiene.journal` must be an object")
+        else:
+            jh_path = Path(__file__).resolve().parent / "journal_hygiene.py"
+            spec = importlib.util.spec_from_file_location("paf_journal_hygiene", jh_path)
+            if spec is None or spec.loader is None:
+                problems.append(f"cannot load journal_hygiene from {jh_path}")
+            else:
+                jh = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(jh)
+                j_ok, j_findings, _ = jh.check_journal_hygiene(repo, cfg=journal_cfg)
+                if not j_ok:
+                    for item in j_findings:
+                        problems.append(f"journal:{item['rule']}: {item['message']}")
 
     return len(problems) == 0, problems
 

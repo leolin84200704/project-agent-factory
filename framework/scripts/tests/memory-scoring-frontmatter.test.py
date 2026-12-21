@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -482,6 +484,70 @@ def test_bitemporal_valid_until_and_superseded_by() -> bool:
     return ok
 
 
+def test_bitemporal_valid_from_scheduled_and_invalid_range() -> bool:
+    root = pathlib.Path(tempfile.mkdtemp())
+    c_stm = root / "storage" / "short_term_memory"
+    c_ltm = root / "long-term-memory"
+    c_arc = root / "archive"
+    c_j = root / "journal"
+    for d in (c_stm, c_ltm, c_arc, c_j):
+        d.mkdir(parents=True)
+
+    today_iso = date.today().isoformat()
+    (c_ltm / "active-now.md").write_text(
+        f"---\nid: active-now\ntype: ltm\nupdated: {today_iso}\nvalid_from: {today_iso}\n"
+        "summary: Active today.\n---\n\n# Active\n",
+        encoding="utf-8",
+    )
+    (c_ltm / "future-policy.md").write_text(
+        f"---\nid: future-policy\ntype: ltm\nupdated: {today_iso}\nvalid_from: 2099-06-01\n"
+        "summary: Upcoming Q3 policy.\n---\n\n# Future\n",
+        encoding="utf-8",
+    )
+    (c_ltm / "malformed-range.md").write_text(
+        f"---\nid: malformed-range\ntype: ltm\nupdated: {today_iso}\n"
+        "valid_from: 2099-06-01\nvalid_until: 2099-01-01\n"
+        "summary: Inverted range.\n---\n\n# Malformed\n",
+        encoding="utf-8",
+    )
+    (c_j / "2026-12-21-future-note.md").write_text(
+        "---\ndate: 2026-12-21\nslug: future-note\nvalid_from: 2099-07-01\n"
+        "topics: [launch, pricing]\ndistilled: false\n---\n\n# Future Note\n",
+        encoding="utf-8",
+    )
+
+    err_buf = io.StringIO()
+    with contextlib.redirect_stderr(err_buf):
+        ms.run_for_agent(root, write=True)
+
+    ltm_idx = (c_ltm / "_index.md").read_text(encoding="utf-8")
+    j_idx = (c_j / "_index.md").read_text(encoding="utf-8")
+    active_meta = ms.read_frontmatter(c_ltm / "active-now.md")
+    future_meta = ms.read_frontmatter(c_ltm / "future-policy.md")
+
+    sched_kind, sched_val = ms.temporal_status({"valid_from": "2099-06-01"}, date.today())
+    active_kind, _ = ms.temporal_status({"valid_from": today_iso}, date.today())
+    exp_wins_kind, _ = ms.temporal_status(
+        {"valid_from": "2099-06-01", "valid_until": "2020-01-01"}, date.today()
+    )
+    range_err = ms.validate_temporal_range({"valid_from": "2099-06-01", "valid_until": "2099-01-01"})
+
+    ok = (
+        (sched_kind, sched_val) == ("scheduled", "2099-06-01")
+        and active_kind is None
+        and exp_wins_kind == "expired"
+        and range_err is not None
+        and "WARNING: malformed bi-temporal metadata" in err_buf.getvalue()
+        and "[SCHEDULED 2099-06-01]" in ltm_idx
+        and "| active (scheduled) |" in ltm_idx
+        and "[INVALID-DATES]" in ltm_idx
+        and "[SCHEDULED 2099-07-01]" in j_idx
+        and float(active_meta["score"]) > float(future_meta["score"]) > 0.1
+    )
+    print(f"{'PASS' if ok else 'FAIL'} bi-temporal valid_from (scheduled) + invalid range warning + journal index")
+    return ok
+
+
 def main() -> int:
     head = "---\nid: X\nscore: 0\n---\n"
     body = "# Heading\n\nbody text\n"
@@ -512,6 +578,7 @@ def main() -> int:
     results.append(test_code_instance_and_no_yaml_fallback())
     results.append(test_eval_py_compatibility())
     results.append(test_bitemporal_valid_until_and_superseded_by())
+    results.append(test_bitemporal_valid_from_scheduled_and_invalid_range())
 
     print(f"\n{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1

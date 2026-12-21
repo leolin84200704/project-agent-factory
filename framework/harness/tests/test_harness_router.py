@@ -185,6 +185,7 @@ class TestHarnessRouterAndSync(unittest.TestCase):
         self.assertEqual(len(settings["hooks"]["SessionStart"]), 1)
         self.assertIn("session_start_router.py", json.dumps(settings["hooks"]["SessionStart"]))
         self.assertIn("block-core-l0-edits.sh", json.dumps(settings["hooks"]["PreToolUse"]))
+        self.assertIn("validate-journal-write.sh", json.dumps(settings["hooks"]["PreToolUse"]))
 
         # Second sync is a clean no-op and --check passes.
         r_sync2 = subprocess.run(

@@ -35,6 +35,7 @@ LTM_FIXED_RECENCY = 0.99
 NORMALIZATION = 8.0
 URGENCY_BOOST_PER_LEVEL = 0.15
 STALE_TEMPORAL_FACTOR = 0.25
+SCHEDULED_TEMPORAL_FACTOR = 0.95
 DEFAULT_MAX_KEYWORD_DF = 0.20
 DEFAULT_LINK_BOOST_CAP = 20
 DEFAULT_MAX_JOURNAL_INDEX_ENTRIES = 50
@@ -592,29 +593,57 @@ def parse_optional_iso_date(val: Any) -> date | None:
     return None
 
 
-def temporal_status(meta: dict[str, Any], today: date) -> tuple[str | None, str | None]:
-    """Evaluate bi-temporal L3 validity without mutating history.
+def validate_temporal_range(meta: dict[str, Any]) -> str | None:
+    vf = parse_optional_iso_date(meta.get("valid_from"))
+    vu = parse_optional_iso_date(meta.get("valid_until"))
+    if vf is not None and vu is not None and vu < vf:
+        return f"valid_until ({vu.isoformat()}) precedes valid_from ({vf.isoformat()})"
+    return None
 
-    Returns `("superseded", target)` when `superseded_by` is populated,
-    `("expired", iso_date)` when `valid_until` precedes `today`, or `(None, None)`.
-    """
+
+def _temporal_factor(t_kind: str | None) -> float:
+    if t_kind in ("superseded", "expired"):
+        return STALE_TEMPORAL_FACTOR
+    if t_kind == "scheduled":
+        return SCHEDULED_TEMPORAL_FACTOR
+    return 1.0
+
+
+def temporal_status(meta: dict[str, Any], today: date) -> tuple[str | None, str | None]:
+    """Return superseded, expired, or scheduled status for bi-temporal L3 metadata."""
+    range_err = validate_temporal_range(meta)
+    if range_err is not None:
+        print(f"WARNING: malformed bi-temporal metadata ({range_err})", file=sys.stderr)
     sup = meta.get("superseded_by")
     if isinstance(sup, str) and sup.strip():
         return "superseded", sup.strip()
     vu = parse_optional_iso_date(meta.get("valid_until"))
     if vu is not None and vu < today:
         return "expired", vu.isoformat()
+    vf = parse_optional_iso_date(meta.get("valid_from"))
+    if vf is not None and vf > today:
+        return "scheduled", vf.isoformat()
     return None, None
+
+
+def _temporal_prefix(meta: dict[str, Any], today: date) -> str:
+    prefix_parts: list[str] = []
+    if validate_temporal_range(meta) is not None:
+        prefix_parts.append("[INVALID-DATES]")
+    t_kind, t_val = temporal_status(meta, today)
+    if t_kind == "superseded" and t_val:
+        prefix_parts.append(f"[SUPERSEDED -> {clamp_cell(t_val, 40)}]")
+    elif t_kind == "expired" and t_val:
+        prefix_parts.append(f"[EXPIRED {t_val}]")
+    elif t_kind == "scheduled" and t_val:
+        prefix_parts.append(f"[SCHEDULED {t_val}]")
+    return (" ".join(prefix_parts) + " ") if prefix_parts else ""
 
 
 def format_one_line(meta: dict[str, Any], today: date) -> str:
     base = meta.get("hook") or meta.get("summary") or meta.get("title") or ""
-    t_kind, t_val = temporal_status(meta, today)
-    if t_kind == "superseded" and t_val:
-        prefix = f"[SUPERSEDED -> {clamp_cell(t_val, 40)}] "
-        return clamp_cell(prefix + clamp_cell(base, MAX_SUMMARY_CHARS))
-    if t_kind == "expired" and t_val:
-        prefix = f"[EXPIRED {t_val}] "
+    prefix = _temporal_prefix(meta, today)
+    if prefix:
         return clamp_cell(prefix + clamp_cell(base, MAX_SUMMARY_CHARS))
     return clamp_cell(base)
 
@@ -752,7 +781,7 @@ def score_file(
         urgency = 1
     urgency_boost = 1.0 + URGENCY_BOOST_PER_LEVEL * (urgency - 1)
     t_kind, _ = temporal_status(meta, today)
-    temporal_factor = STALE_TEMPORAL_FACTOR if t_kind is not None else 1.0
+    temporal_factor = _temporal_factor(t_kind)
 
     return (
         round((base_weight * recency * boost * urgency_boost * temporal_factor) / NORMALIZATION, 4),
@@ -927,7 +956,10 @@ def build_journal_index(
             or meta.get("title")
             or extract_first_h1(f)
         )
-        topic = clamp_cell(raw_topic, max_chars=MAX_SUMMARY_CHARS)
+        if isinstance(raw_topic, list):
+            raw_topic = ", ".join(str(x) for x in raw_topic if x is not None)
+        t_prefix = _temporal_prefix(meta, today)
+        topic = clamp_cell(t_prefix + clamp_cell(raw_topic, max_chars=MAX_SUMMARY_CHARS), max_chars=MAX_SUMMARY_CHARS)
         rel_raw = (
             meta.get("related_tasks")
             or meta.get("related_tickets")
@@ -1060,7 +1092,7 @@ def run_for_agent(agent_root: Path, write: bool = True) -> dict[str, Any]:
                 recency = math.exp(-days / float(cfg["half_life"].get(tier, 30)))
                 boost = 1.0 + 0.1 * min(incoming.get(key_id, 0), cfg["link_boost_cap"])
                 t_kind, _ = temporal_status(meta, today)
-                temporal_factor = STALE_TEMPORAL_FACTOR if t_kind is not None else 1.0
+                temporal_factor = _temporal_factor(t_kind)
                 score = round((bw * recency * boost * temporal_factor) / NORMALIZATION, 2)
                 if write and abs(stored_score - score) > 0.001:
                     update_frontmatter_fields(f, {"score": f"{score:.2f}"}, list_style="flow")

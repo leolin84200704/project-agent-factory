@@ -128,6 +128,56 @@ printf 'note\n' > "$MEM/long-term-memory/notes.md"
 git -C "$MEM" add -A
 run 0 "unchanged memory file plus a new one: allowed" "$MEM" pre-commit
 
+# links: as the final frontmatter key before closing --- must stop counting at ---
+# and never count markdown body `- ` bullets as YAML links.
+cat > "$MEM/long-term-memory/last-key.md" <<'EOF'
+---
+id: last-key
+score: 1.0
+links:
+- VP-17001
+- VP-17002
+---
+
+### **[[A]]** — note
+- body bullet 1
+- body bullet 2
+- body bullet 3
+EOF
+git -C "$MEM" add -A && git -C "$MEM" commit -qm "add last-key" --no-verify
+
+cat > "$MEM/long-term-memory/last-key.md" <<'EOF'
+---
+id: last-key
+score: 1.0
+links:
+- VP-17001
+- VP-17002
+---
+
+### **[[A]]** — note
+- condensed single body bullet
+EOF
+git -C "$MEM" add -A
+run 0 "links as last frontmatter key: removing body bullets allowed" "$MEM" pre-commit
+
+cat > "$MEM/long-term-memory/last-key.md" <<'EOF'
+---
+id: last-key
+score: 1.0
+links:
+- VP-17001
+---
+
+### **[[A]]** — note
+- body bullet 1
+- body bullet 2
+- body bullet 3
+- extra body bullet 4
+EOF
+git -C "$MEM" add -A
+run 1 "links as last frontmatter key: dropping a YAML link blocked despite extra body bullets" "$MEM" pre-commit
+
 echo "--- chaining to the repo's own hook (git-lfs et al.) ---"
 CHAIN=$(mkrepo chain)
 mkdir -p "$CHAIN/.git/hooks"

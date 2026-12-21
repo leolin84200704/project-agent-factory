@@ -1222,7 +1222,16 @@ def main() -> int:
     }
     pw_test.sign_marker_in_place(rev_m_200, live_secret, key_file=live_key_file, require_hmac=True)
 
-    def _write_pr_state(rev_decision: str = "", comments_list: list[dict] | None = None) -> None:
+    def _write_pr_state(
+        rev_decision: str = "",
+        comments_list: list[dict] | None = None,
+        include_author_marker: bool = True,
+    ) -> None:
+        pr_body = (
+            f"Feature\n\n<!-- paf-consensus: {json.dumps(auth_m_200, separators=(',', ':'))} -->"
+            if include_author_marker
+            else "Feature without embedded author marker"
+        )
         pr_state_file.write_text(
             json.dumps(
                 {
@@ -1232,7 +1241,7 @@ def main() -> int:
                     "headRefName": "feature/in-proc-merge",
                     "baseRefName": "main",
                     "headRefOid": feat_sha,
-                    "body": f"Feature\n\n<!-- paf-consensus: {json.dumps(auth_m_200, separators=(',', ':'))} -->",
+                    "body": pr_body,
                     "comments": comments_list
                     if comments_list is not None
                     else [{"body": f"Approved.\n\n<!-- paf-consensus: {json.dumps(rev_m_200, separators=(',', ':'))} -->"}],
@@ -1432,6 +1441,39 @@ sys.exit(1)
         )
         drv_pm_json = json.loads(r_drv_paused_main.stdout) if r_drv_paused_main.stdout.strip().startswith("{") else {}
 
+        # Forwarding --author-family when PR body has NO author marker: both drive-consensus and
+        # subprocess GitHubBus.merge_pr pass author_family into consensus verification.
+        _write_pr_state(rev_decision="", include_author_marker=False)
+        r_drv_no_marker_guarded = run_paf(
+            [
+                "drive-consensus",
+                "--repo",
+                str(live_repo),
+                "--pr",
+                "200",
+                "--author-family",
+                "gemini",
+                "--state-dir",
+                str(live_root / "st_nomarker_g"),
+                "--key-file",
+                str(live_key_file),
+                "--json",
+            ],
+            cwd=live_repo,
+            extra_env={"PATH": os.environ["PATH"]},
+        )
+        drv_nm_g_json = (
+            json.loads(r_drv_no_marker_guarded.stdout)
+            if r_drv_no_marker_guarded.stdout.strip().startswith("{")
+            else {}
+        )
+        ok_sub_nm, reason_sub_nm = live_bus.merge_pr(
+            200,
+            author_family="gemini",
+            require_hmac=True,
+            key_file=live_key_file,
+        )
+
         # Autonomous `main` merges in-process via `GitHubBus.merge_pr`, fires `on_merged_callback` BEFORE post-merge/deploy!
         _write_live_cfg("autonomous")
         subprocess.run(["git", "add", ".agent-verify.json"], cwd=live_repo, check=True)
@@ -1487,6 +1529,10 @@ sys.exit(1)
         or reason_g_pause != "paused"
         or r_drv_paused_main.returncode != 0
         or drv_pm_json.get("status") != "paused_main_approval"
+        or r_drv_no_marker_guarded.returncode != 0
+        or drv_nm_g_json.get("status") != "paused_main_approval"
+        or ok_sub_nm is not False
+        or reason_sub_nm != "paused"
         or ok_live_merge is not True
         or reason_live_merge != "merged"
         or live_seq != ["gh_pr_merge", "sessions_closed", "post_merge", "deploy", "post_deploy"]
