@@ -27,6 +27,7 @@
 - **第一性原理（`framework/FIRST-PRINCIPLES.md`）**：分析根因、寫驗收計畫、切換服務或跑 dream 瘦身時，先寫下讀者與下游必須成立的不變條件，於讀者層附對照組與完整集合驗證。
 - **單一寫入歸屬與即時回饋**：領域事實只寫進負責該領域 agent 的 `logs/inbox.jsonl`（時間區塊走 `time-coach`，歸屬不明標 `owner: unclear` 寫進 `general-personal-agent/logs/inbox.jsonl`）；收到 Leo 糾正或新常態要求時，先追加至 `general-personal-agent/logs/feedback-signals.md` 再簡答「好，記下了。」。
 - **L0 唯讀邊界**：`CORE.md` 僅限 Leo 直接修改，agent 絕不編輯、覆寫或自動合併（enforced-by: `protect-verification-assets.sh` + `pre-commit` guard 4）。
+- **反殭屍生命週期**：共用工具只放 factory；所有工具與子倉腳本必附 `purpose`/`run_when`/`retire_when` 與可選 `expires_on`（enforced-by: `validate_manifests.py` + `rule_hygiene.py`）。
 
 ## Git、雙信任區與回報模板
 - 先建 branch 或獨立 worktree，commit 帶 ticket/issue ID；禁止 `push --force`、`reset --hard`、直推保護分支與 `--no-verify`（enforced-by: `validate-git-push.sh`）。

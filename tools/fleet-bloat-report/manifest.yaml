@@ -16,3 +16,7 @@ used_by:
   - Leo maintenance reviews
 reversibility: reversible
 limitations: Strictly read-only by design; flags bloat and drift without auto-deleting or editing repositories.
+lifecycle:
+  purpose: Detect cross-repo bootstrap drift, stale branches, dream stalls, and backlog growth across the fleet.
+  run_when: Weekly Sunday 12:00 launchd timer or manual CLI fleet audit.
+  retire_when: Replaced by a centralized telemetry dashboard monitoring all workspace repos with equivalent drift alerts.

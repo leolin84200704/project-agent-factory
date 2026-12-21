@@ -16,3 +16,7 @@ used_by:
   - Antigravity SessionStart bridge
 reversibility: reversible
 limitations: Emits file path instructions only; does not read or summarize file contents.
+lifecycle:
+  purpose: Deterministically route SessionStart to one L1 profile (personal or engineering) per workspace.
+  run_when: Every Claude Code and Antigravity SessionStart hook invocation.
+  retire_when: Both Claude Code and Antigravity natively load profile-scoped startup bundles from instance.json.

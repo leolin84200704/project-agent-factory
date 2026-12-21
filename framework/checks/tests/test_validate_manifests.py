@@ -47,6 +47,13 @@ def tool_fields(name: str = "demo-tool") -> list[tuple[str, str]]:
         ("used_by", "used_by:\n  - paf verify"),
         ("reversibility", "reversibility: reversible"),
         ("limitations", "limitations: Demo only."),
+        (
+            "lifecycle",
+            "lifecycle:\n"
+            "  purpose: Enforce demo contract.\n"
+            "  run_when: Manual CLI run.\n"
+            "  retire_when: Replaced by native platform check.",
+        ),
     ]
 
 
@@ -412,6 +419,73 @@ class TestValidateManifests(unittest.TestCase):
         r_empty_idx = self._run(untracked_repo)
         self.assertEqual(r_empty_idx.returncode, 1)
         self.assertIn("not git-tracked", r_empty_idx.stdout)
+
+    def test_lifecycle_contract_required_and_expiry_enforced(self) -> None:
+        # Missing lifecycle mapping fails.
+        repo = self._init_sample_repo()
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(
+            render_tool_manifest(drop="lifecycle"), encoding="utf-8"
+        )
+        r_miss = self._run(repo)
+        self.assertEqual(r_miss.returncode, 1)
+        self.assertIn("requires mapping 'lifecycle'", r_miss.stdout)
+
+        # Scalar or list lifecycle fails.
+        for bad_lc in ("lifecycle: forever\n", "lifecycle:\n  - forever\n"):
+            with self.subTest(bad_lifecycle=bad_lc.strip()):
+                (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(
+                    render_tool_manifest(drop="lifecycle") + bad_lc, encoding="utf-8"
+                )
+                res = self._run(repo)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("requires mapping 'lifecycle'", res.stdout)
+
+        # Missing or placeholder subfields fail.
+        bad_subcases = (
+            ("purpose", 'purpose: ""', "missing or empty string field 'lifecycle.purpose'"),
+            ("run_when", "run_when:", "missing or empty string field 'lifecycle.run_when'"),
+            ("retire_when", "retire_when: TBD", "cannot be placeholder"),
+            ("unknown_key", 'retire_when: Never.\n  expire_on: "2026-12-31"', "unknown field 'lifecycle.expire_on'"),
+            ("bad_date_fmt", 'retire_when: Never.\n  expires_on: "2026/12/31"', "ISO YYYY-MM-DD"),
+            ("bad_calendar", 'retire_when: Never.\n  expires_on: "2026-02-30"', "invalid calendar date"),
+        )
+        for label, repl, expected_msg in bad_subcases:
+            with self.subTest(lifecycle_case=label):
+                base = render_tool_manifest()
+                if label == "purpose":
+                    txt = base.replace("purpose: Enforce demo contract.", repl)
+                elif label == "run_when":
+                    txt = base.replace("run_when: Manual CLI run.", repl)
+                else:
+                    txt = base.replace("retire_when: Replaced by native platform check.", repl)
+                (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(txt, encoding="utf-8")
+                res = self._run(repo)
+                self.assertEqual(res.returncode, 1, f"expected failure for {label}")
+                self.assertIn(expected_msg, res.stdout)
+
+        # Time-advance expiry check: expires_on < today fails; >= today passes.
+        expiring = render_tool_manifest() + '  expires_on: "2026-12-21"\n'
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(expiring, encoding="utf-8")
+        r_before = self._run(repo, "--today", "2026-12-20")
+        self.assertEqual(r_before.returncode, 0, r_before.stdout)
+        r_same = self._run(repo, "--today", "2026-12-21")
+        self.assertEqual(r_same.returncode, 0, r_same.stdout)
+        r_after = self._run(repo, "--today", "2026-12-22")
+        self.assertEqual(r_after.returncode, 1)
+        self.assertIn("tool expired on 2026-12-21", r_after.stdout)
+
+        # Duplicate key and mixed list/mapping inside lifecycle are rejected cleanly.
+        dup_lc = render_tool_manifest() + "  purpose: duplicate\n"
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(dup_lc, encoding="utf-8")
+        r_dup = self._run(repo)
+        self.assertEqual(r_dup.returncode, 1)
+        self.assertIn("duplicate key 'lifecycle.purpose'", r_dup.stdout)
+
+        mixed_lc = render_tool_manifest() + "  - stray list item\n"
+        (repo / "tools" / "demo-tool" / "manifest.yaml").write_text(mixed_lc, encoding="utf-8")
+        r_mix = self._run(repo)
+        self.assertEqual(r_mix.returncode, 1)
+        self.assertIn("expected 'key: value' mapping entry", r_mix.stdout)
 
     def test_real_factory_repository_passes_and_preserves_catalog_entries(self) -> None:
         r_real = self._run(FACTORY_ROOT, "--check-catalog")

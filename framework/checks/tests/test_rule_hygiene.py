@@ -52,9 +52,9 @@ class TestRuleHygiene(unittest.TestCase):
         subprocess.run(["git", "add", "-A"], cwd=repo, env=clean_env(), check=True)
         return repo
 
-    def _run(self, repo: Path) -> subprocess.CompletedProcess[str]:
+    def _run(self, repo: Path, *extra: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, str(CHECK), "--repo", str(repo)],
+            [sys.executable, str(CHECK), "--repo", str(repo), *extra],
             capture_output=True,
             text=True,
             env=clean_env(),
@@ -278,6 +278,147 @@ class TestRuleHygiene(unittest.TestCase):
         pw_spec.loader.exec_module(pw_mod)
         self.assertIsNotNone(pw_mod.FORBIDDEN_AUTO_EDIT_RE.search("framework/checks/rule_hygiene.py"))
         self.assertIsNotNone(pw_mod.FORBIDDEN_AUTO_EDIT_RE.search("framework/checks/tests/test_rule_hygiene.py"))
+
+    def test_gadget_lifecycle_json_manifest_expiry_registration_and_dedup(self) -> None:
+        contract = {
+            "zone": "autonomous",
+            "rule_hygiene": {
+                "gadget_lifecycle": {
+                    "manifest": "scripts/gadgets.json",
+                    "watched_dirs": ["scripts"],
+                    "shared_tool_names": ["dream", "memory-scoring", "bootstrap-budget"],
+                    "max_shim_lines": 10,
+                }
+            },
+        }
+        gadgets = {
+            "gadgets": [
+                {
+                    "path": "scripts/local_audit.py",
+                    "purpose": "Verify repo-local schedule integrity.",
+                    "run_when": "CI and manual pre-deploy checks.",
+                    "retire_when": "Replaced by factory audit check.",
+                },
+                {
+                    "path": "scripts/one_off_mig.py",
+                    "purpose": "Backfill legacy frontmatter tags.",
+                    "run_when": "Manual one-time migration.",
+                    "retire_when": "After migration completes across all STM files.",
+                    "expires_on": "2026-12-25",
+                },
+                {
+                    "path": "scripts/run-dream.sh",
+                    "purpose": "Invoke paf dream with local launchd PATH.",
+                    "run_when": "Nightly launchd plist.",
+                    "retire_when": "Launchd invokes paf dream directly.",
+                    "thin_shim": True,
+                },
+            ]
+        }
+        files = {
+            "scripts/gadgets.json": json.dumps(gadgets, indent=2),
+            "scripts/local_audit.py": "print('ok')\n",
+            "scripts/test_local_audit.py": "assert True\n",
+            "scripts/one_off_mig.py": "print('mig')\n",
+            "scripts/run-dream.sh": "#!/usr/bin/env bash\nexec paf dream --dir .\n",
+        }
+        repo = self._init_repo(contract, files)
+
+        # Passes before and on expires_on; fails once today > expires_on.
+        r_ok = self._run(repo, "--today", "2026-12-25")
+        self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+        r_exp = self._run(repo, "--today", "2026-12-26")
+        self.assertEqual(r_exp.returncode, 1)
+        self.assertIn("expired zombie gadget 'scripts/one_off_mig.py'", r_exp.stdout)
+
+        # Unregistered script in watched_dirs fails.
+        (repo / "scripts" / "orphan.py").write_text("print('zombie')\n", encoding="utf-8")
+        subprocess.run(["git", "add", "scripts/orphan.py"], cwd=repo, env=clean_env(), check=True)
+        r_unreg = self._run(repo, "--today", "2026-12-25")
+        self.assertEqual(r_unreg.returncode, 1)
+        self.assertIn("unregistered zombie script in watched_dirs: scripts/orphan.py", r_unreg.stdout)
+        subprocess.run(["git", "rm", "-qf", "scripts/orphan.py"], cwd=repo, env=clean_env(), check=True)
+
+        # Duplicate of shared factory tool without thin_shim fails.
+        (repo / "scripts" / "memory_scoring.py").write_text("print('dup')\n", encoding="utf-8")
+        dup_gadgets = json.loads(json.dumps(gadgets))
+        dup_gadgets["gadgets"].append({
+            "path": "scripts/memory_scoring.py",
+            "purpose": "Local copy of scoring.",
+            "run_when": "Manual run.",
+            "retire_when": "Never.",
+        })
+        (repo / "scripts" / "gadgets.json").write_text(json.dumps(dup_gadgets), encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=repo, env=clean_env(), check=True)
+        r_dup = self._run(repo, "--today", "2026-12-25")
+        self.assertEqual(r_dup.returncode, 1)
+        self.assertIn("duplicates shared factory tool 'memory-scoring'", r_dup.stdout)
+        subprocess.run(["git", "rm", "-qf", "scripts/memory_scoring.py"], cwd=repo, env=clean_env(), check=True)
+
+        # Bloated file disguised as thin_shim fails max_shim_lines check.
+        (repo / "scripts" / "gadgets.json").write_text(json.dumps(gadgets), encoding="utf-8")
+        (repo / "scripts" / "run-dream.sh").write_text(
+            "#!/usr/bin/env bash\n" + "".join(f"echo line_{i}\n" for i in range(15)),
+            encoding="utf-8",
+        )
+        r_bloat = self._run(repo, "--today", "2026-12-25")
+        self.assertEqual(r_bloat.returncode, 1)
+        self.assertIn("thin shim 'scripts/run-dream.sh' has 15 code lines (> 10 limit)", r_bloat.stdout)
+        (repo / "scripts" / "run-dream.sh").write_text("#!/usr/bin/env bash\nexec paf dream --dir .\n", encoding="utf-8")
+
+        # Placeholder retire_when, unknown key, and dead manifest path all fail.
+        bad_gadgets = json.loads(json.dumps(gadgets))
+        bad_gadgets["gadgets"][0]["retire_when"] = "TBD"
+        bad_gadgets["gadgets"][1]["expire_on"] = "2026-12-25"
+        bad_gadgets["gadgets"].append({
+            "path": "scripts/deleted_ghost.py",
+            "purpose": "Old tool.",
+            "run_when": "Never.",
+            "retire_when": "Already deleted.",
+        })
+        (repo / "scripts" / "gadgets.json").write_text(json.dumps(bad_gadgets), encoding="utf-8")
+        r_bad = self._run(repo, "--today", "2026-12-25")
+        self.assertEqual(r_bad.returncode, 1)
+        self.assertIn("cannot be placeholder 'TBD'", r_bad.stdout)
+        self.assertIn("unknown field(s): expire_on", r_bad.stdout)
+        self.assertIn("declared gadget 'scripts/deleted_ghost.py' does not exist", r_bad.stdout)
+
+    def test_gadget_lifecycle_feature_map_markdown_table(self) -> None:
+        contract = {
+            "zone": "autonomous",
+            "rule_hygiene": {
+                "gadget_lifecycle": {
+                    "feature_map_tables": ["FEATURE_MAP.md"],
+                    "watched_dirs": ["scripts"],
+                    "shared_tool_names": ["dune-lint"],
+                }
+            },
+        }
+        feature_map = (
+            "# Feature Map\n\n"
+            "| Script | Purpose | Run When | Retire When | Expires On |\n"
+            "|---|---|---|---|---|\n"
+            "| `scripts/sync_board.py` | Sync local board snapshot. | Daily cron | Native webhook replaces poll | \u2014 |\n"
+            "| `scripts/temp_fix.sh` | Temporary patch for migration. | Manual run | Migration sign-off | 2026-12-30 |\n"
+        )
+        files = {
+            "FEATURE_MAP.md": feature_map,
+            "scripts/sync_board.py": "print('sync')\n",
+            "scripts/temp_fix.sh": "#!/usr/bin/env bash\necho ok\n",
+        }
+        repo = self._init_repo(contract, files)
+        r_ok = self._run(repo, "--today", "2026-12-30")
+        self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+
+        r_exp = self._run(repo, "--today", "2026-12-31")
+        self.assertEqual(r_exp.returncode, 1)
+        self.assertIn("expired zombie gadget 'scripts/temp_fix.sh'", r_exp.stdout)
+
+        # Missing lifecycle table fails closed loudly.
+        (repo / "FEATURE_MAP.md").write_text("# Feature Map\n\nNo tables here.\n", encoding="utf-8")
+        r_notbl = self._run(repo, "--today", "2026-12-30")
+        self.assertEqual(r_notbl.returncode, 1)
+        self.assertIn("has no lifecycle table", r_notbl.stdout)
 
 
 if __name__ == "__main__":

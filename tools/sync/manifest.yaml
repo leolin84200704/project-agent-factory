@@ -15,3 +15,7 @@ used_by:
   - cross-machine setup and drift checks
 reversibility: reversible
 limitations: Never auto-flushes offline lesson outbox entries or installs launchd plists; reports their state for explicit action.
+lifecycle:
+  purpose: Orchestrate workstation sync across dual harnesses, global git hooksPath, lesson outbox, and launchd status.
+  run_when: After pulling project-agent-factory or running host drift checks via paf sync.
+  retire_when: Replaced by a declarative machine provisioning workflow covering harness sync, hooksPath, and scheduler audits.

@@ -17,3 +17,7 @@ used_by:
   - GitHub Actions CI
 reversibility: reversible
 limitations: Evaluates git-tracked files only and relies on cjk_allow_globs for intentional test fixtures.
+lifecycle:
+  purpose: Block floating promises, env URL fallbacks, CJK code leaks, secrets, syntax errors, and comment bloat in CI.
+  run_when: Every paf verify pre-push check, paf lint-code call, and GitHub Actions CI run.
+  retire_when: Every DUNE001-DUNE006 check and syntax gate is natively enforced by an upstream linter with zero coverage loss.

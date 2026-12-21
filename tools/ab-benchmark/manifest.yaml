@@ -15,3 +15,7 @@ used_by:
   - factory engineers verifying zero accuracy regressions across slimdown PRs
 reversibility: reversible
 limitations: Requires claude or agy CLI with active model quota for LLM cases; always removes temporary detached worktrees on exit.
+lifecycle:
+  purpose: Prove bootstrap and LTM slimdowns preserve accuracy while reducing tokens and latency.
+  run_when: Manual A/B validation after bootstrap slimdowns, LTM consolidations, or profile changes.
+  retire_when: Replaced by a continuous automated CI benchmark suite with equivalent multi-repo coverage.
