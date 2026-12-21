@@ -158,13 +158,22 @@ def load_journal_config(
             try:
                 contract = json.loads(cfg_path.read_text(encoding="utf-8"))
                 rh = contract.get("rule_hygiene") if isinstance(contract, dict) else None
-                if isinstance(rh, dict) and "journal" in rh:
+                if isinstance(rh, dict) and "journal" in rh and rh["journal"] is not None:
                     if not isinstance(rh["journal"], dict):
                         return {}, ["`rule_hygiene.journal` must be an object"]
                     raw = rh["journal"]
                     configured = True
             except (OSError, ValueError) as exc:
                 return {}, [f"invalid JSON in {cfg_path}: {exc}"]
+
+    enabled_raw = raw.get("enabled", True)
+    if not isinstance(enabled_raw, bool):
+        errors.append("`rule_hygiene.journal.enabled` must be a boolean")
+        enabled = True
+    else:
+        enabled = enabled_raw
+    if not enabled:
+        configured = False
 
     journal_dir = raw.get("dir", "journal")
     if not isinstance(journal_dir, str) or not journal_dir.strip():
@@ -209,6 +218,7 @@ def load_journal_config(
 
     return {
         "configured": configured,
+        "enabled": enabled,
         "dir": journal_dir.strip(),
         "enforce_since": enforce_since_date,
         "required_sections": req_sections,
@@ -459,7 +469,7 @@ def _validate_journal_record(
     target_prefix = _slug_prefix(target_slug)
     strip_set = set(cfg["required_sections"]) | set(DEFAULT_REQUIRED_SECTIONS)
 
-    if effective_date is not None:
+    if effective_date is not None and not existing_file:
         for sib in siblings:
             if sib["path"] == target_resolved:
                 continue
@@ -510,6 +520,8 @@ def check_journal_content(
     resolved_cfg, cfg_errors = load_journal_config(repo, override_cfg=cfg)
     if cfg_errors:
         return False, [{"file": ".agent-verify.json", "rule": "config", "message": e} for e in cfg_errors]
+    if not resolved_cfg.get("enabled", True):
+        return True, []
     target_abs = target_path if target_path.is_absolute() else (repo / target_path)
     try:
         rel = target_abs.resolve().relative_to(repo).as_posix()
@@ -539,6 +551,8 @@ def check_journal_hygiene(
     resolved_cfg, cfg_errors = load_journal_config(repo, override_cfg=cfg)
     if cfg_errors:
         return False, [{"file": ".agent-verify.json", "rule": "config", "message": e} for e in cfg_errors], []
+    if not resolved_cfg.get("enabled", True):
+        return True, [], []
 
     siblings = _load_siblings(repo, resolved_cfg["dir"])
     targets: list[Path] = []

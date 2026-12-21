@@ -266,6 +266,24 @@ class TestJournalHygiene(unittest.TestCase):
         r_out = self._run_check(repo, "--files", "journal/2026-12-26-redis-timeout-note.md", "--json")
         self.assertEqual(r_out.returncode, 0, r_out.stdout)
 
+        # 5. Genuinely distinct journal INSIDE dedup_window_days (same day, different task/slug/text) is allowed.
+        distinct_inside = repo / "journal" / "2026-12-21-auth-oauth-rotation.md"
+        distinct_inside.write_text(
+            make_valid_journal(
+                date_str="2026-12-21",
+                slug="auth-oauth-rotation",
+                topics="[auth, security]",
+                related_tasks="[SEC-301]",
+                facts="- Rotated OAuth signing certificates across EU ingress nodes.",
+                decisions="- Enforce JWKS cache refresh every 15 minutes.",
+                nxt="- Verify token expiry dashboards.",
+                refs="- PR #402",
+            ),
+            encoding="utf-8",
+        )
+        r_dist = self._run_check(repo, "--files", "journal/2026-12-21-auth-oauth-rotation.md", "--json")
+        self.assertEqual(r_dist.returncode, 0, r_dist.stdout)
+
     def test_enforce_since_and_rule_hygiene_and_paf_verify_integration(self) -> None:
         contract = {
             "zone": "autonomous",
@@ -503,6 +521,80 @@ class TestJournalHygiene(unittest.TestCase):
         )
         self.assertEqual(r_new_dup.returncode, 2, r_new_dup.stdout + r_new_dup.stderr)
         self.assertIn("UPDATE the existing journal", r_new_dup.stderr)
+
+    def test_existing_journal_edit_skips_overlap_and_null_or_disabled_journal_config_is_consistent(self) -> None:
+        # 1. Updating an already-existing journal in a configured repo must not self-block on overlap.
+        cfg_enabled = {
+            "zone": "autonomous",
+            "rule_hygiene": {"journal": {"enforce_since": "2026-12-20"}},
+        }
+        repo = self._init_repo(cfg_enabled)
+        j1 = repo / "journal" / "2026-12-21-alpha-one.md"
+        j2 = repo / "journal" / "2026-12-21-beta-two.md"
+        j1.write_text(make_valid_journal(date_str="2026-12-21", slug="alpha-one", related_tasks="[VP-808]"), encoding="utf-8")
+        j2.write_text(make_valid_journal(date_str="2026-12-21", slug="beta-two", related_tasks="[VP-808]"), encoding="utf-8")
+        r_upd = subprocess.run(
+            ["bash", str(JOURNAL_HOOK)],
+            input=json.dumps(
+                {
+                    "tool_name": "Edit",
+                    "cwd": str(repo),
+                    "tool_input": {
+                        "file_path": str(j1),
+                        "old_string": "distilled: false",
+                        "new_string": "distilled: true",
+                    },
+                }
+            ),
+            capture_output=True,
+            text=True,
+            env=clean_env(),
+            check=False,
+        )
+        self.assertEqual(r_upd.returncode, 0, r_upd.stdout + r_upd.stderr)
+
+        # 2. Both `"journal": null` and `"journal": {"enabled": false}` are consistently disabled/unconfigured.
+        for j_cfg, expect_jh_exit in ((None, 0), ({"enabled": False}, 0)):
+            contract = {
+                "zone": "autonomous",
+                "rule_hygiene": {"max_total_md_bytes": 50000, "journal": j_cfg},
+            }
+            r_repo = self._init_repo(contract)
+            bad = r_repo / "journal" / "2026-12-21-broken.md"
+            bad.write_text("# freeform without frontmatter\n", encoding="utf-8")
+            subprocess.run(["git", "add", "-A"], cwd=r_repo, env=clean_env(), check=True)
+            r_rh = subprocess.run(
+                [sys.executable, str(RULE_HYGIENE), "--repo", str(r_repo)],
+                capture_output=True,
+                text=True,
+                env=clean_env(),
+                check=False,
+            )
+            self.assertEqual(r_rh.returncode, 0, f"rule_hygiene failed for journal={j_cfg!r}: {r_rh.stdout}")
+            if j_cfg is None:
+                # Hook treats journal: null as unconfigured (allows existing legacy edit without config error).
+                r_hk = subprocess.run(
+                    ["bash", str(JOURNAL_HOOK)],
+                    input=json.dumps(
+                        {
+                            "tool_name": "Edit",
+                            "cwd": str(r_repo),
+                            "tool_input": {
+                                "file_path": str(bad),
+                                "old_string": "freeform",
+                                "new_string": "updated",
+                            },
+                        }
+                    ),
+                    capture_output=True,
+                    text=True,
+                    env=clean_env(),
+                    check=False,
+                )
+                self.assertEqual(r_hk.returncode, expect_jh_exit, r_hk.stdout + r_hk.stderr)
+            else:
+                r_jh = self._run_check(r_repo, "--json")
+                self.assertEqual(r_jh.returncode, expect_jh_exit, r_jh.stdout + r_jh.stderr)
 
 
 if __name__ == "__main__":

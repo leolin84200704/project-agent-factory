@@ -236,7 +236,9 @@ class TestCompressionGate(unittest.TestCase):
             f"Path({str(env_capture)!r}).write_text(json.dumps({{\n"
             "    'agy_cid': os.environ.get('AGY_CONVERSATION_ID'),\n"
             "    'anti_cid': os.environ.get('ANTIGRAVITY_CONVERSATION_ID'),\n"
+            "    'anti_ls': os.environ.get('ANTIGRAVITY_LS_ADDRESS'),\n"
             "    'argv': sys.argv[1:],\n"
+            "    'cwd': os.getcwd(),\n"
             "}), encoding='utf-8')\n"
             "print(json.dumps({'structured_output': {\n"
             "    'verdict': 'approve', 'missing_invariants': [], 'distortions': [], 'reason': 'Lossless and concise.'\n"
@@ -244,7 +246,11 @@ class TestCompressionGate(unittest.TestCase):
         )
         with mock.patch.dict(
             os.environ,
-            {"AGY_CONVERSATION_ID": "leak-1", "ANTIGRAVITY_CONVERSATION_ID": "leak-2"},
+            {
+                "AGY_CONVERSATION_ID": "leak-1",
+                "ANTIGRAVITY_CONVERSATION_ID": "leak-2",
+                "ANTIGRAVITY_LS_ADDRESS": "localhost:50705",
+            },
         ):
             v_ok = cg.verify_dream_with_peer_model(
                 root,
@@ -259,6 +265,16 @@ class TestCompressionGate(unittest.TestCase):
         cap = json.loads(env_capture.read_text(encoding="utf-8"))
         self.assertIsNone(cap["agy_cid"])
         self.assertIsNone(cap["anti_cid"])
+        self.assertIsNone(cap["anti_ls"])
+        agy_argv = cap["argv"]
+        self.assertIn("--sandbox", agy_argv)
+        self.assertIn("--disable-slash-commands", agy_argv)
+        self.assertIn("--settings", agy_argv)
+        agy_settings = json.loads(agy_argv[agy_argv.index("--settings") + 1])
+        deny_list = agy_settings.get("permissions", {}).get("deny", [])
+        self.assertTrue(any("consensus.key)" in r for r in deny_list), deny_list)
+        self.assertTrue(any(".consensus.key.lock)" in r for r in deny_list), deny_list)
+        self.assertNotEqual(Path(cap["cwd"]).resolve(), root.resolve())
 
         # 2. Dream ran on agy -> peer verifier selects claude with strict toolless confinement flags.
         claude_argv_capture = self.tmp / "claude-peer-argv.json"

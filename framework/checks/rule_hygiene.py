@@ -212,7 +212,7 @@ def check_rule_hygiene(repo: Path) -> tuple[bool, list[str]]:
         journal_cfg = hygiene["journal"]
         if not isinstance(journal_cfg, dict):
             problems.append("`rule_hygiene.journal` must be an object")
-        else:
+        elif journal_cfg.get("enabled") is not False:
             jh_path = Path(__file__).resolve().parent / "journal_hygiene.py"
             spec = importlib.util.spec_from_file_location("paf_journal_hygiene", jh_path)
             if spec is None or spec.loader is None:
