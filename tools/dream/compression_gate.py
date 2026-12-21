@@ -22,7 +22,7 @@ DEFAULT_COMPRESS_AFTER_DAYS = 7
 DEFAULT_MAX_RETENTION_RATIO = 0.25
 DEFAULT_MAX_COMPRESS_RETRIES = 2
 DEFAULT_PEER_TIMEOUT_SEC = 300
-DEFAULT_PEER_SLOT_MAX_WAIT_SEC = 600
+DEFAULT_PEER_SLOT_MAX_WAIT_SEC = 1800
 MAX_DIFF_CHARS = 40000
 WATCHER_PATH = Path(__file__).resolve().parents[2] / "framework" / "scripts" / "paf_watcher.py"
 
@@ -705,7 +705,7 @@ def verify_dream_with_peer_model(
             cmd.extend(["--effort", peer_effort])
 
     wait_limit = (
-        min(timeout_sec, DEFAULT_PEER_SLOT_MAX_WAIT_SEC)
+        DEFAULT_PEER_SLOT_MAX_WAIT_SEC
         if slot_max_wait_sec is None
         else slot_max_wait_sec
     )

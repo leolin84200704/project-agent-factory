@@ -564,6 +564,35 @@ class TestCompressionGate(unittest.TestCase):
             self.assertTrue(v_after.approved, v_after.reason)
             self.assertTrue(invoked_marker.exists())
 
+            observed_waits: list[float | None] = []
+            real_slot = pw._agy_slot
+
+            @contextlib.contextmanager
+            def spy_slot(max_wait_sec: float | None = None):
+                observed_waits.append(max_wait_sec)
+                with real_slot(max_wait_sec=max_wait_sec):
+                    yield
+
+            with mock.patch.object(pw, "_agy_slot", side_effect=spy_slot):
+                v_default = cg.verify_dream_with_peer_model(
+                    root,
+                    diff_text="+VP-19145",
+                    hard_entities=["VP-19145"],
+                    gate_result=dummy_gate,
+                    dream_runner="claude",
+                    peer_bin=str(marker_agy),
+                    timeout_sec=300,
+                )
+            self.assertTrue(v_default.approved, v_default.reason)
+            self.assertEqual(observed_waits, [cg.DEFAULT_PEER_SLOT_MAX_WAIT_SEC])
+            self.assertGreaterEqual(observed_waits[0], 1400)
+
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc_bad = dream_engine.run_dream(root, dream_runner="agy", notify=False)
+        self.assertEqual(rc_bad, 1)
+        self.assertIn("conflicts with default claude runner binary", err_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

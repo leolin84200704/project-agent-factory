@@ -564,6 +564,16 @@ def run_dream(
         else max(0, int(max_compress_retries))
     )
     effective_runner = (dream_runner or cfg["dream_runner"]).strip().lower() or "claude"
+    if effective_runner not in ("claude", "agy", "gemini"):
+        print(f"paf dream ERROR: unsupported dream_runner: {effective_runner}", file=sys.stderr)
+        return 1
+    if effective_runner in ("agy", "gemini") and Path(claude_bin).name == "claude":
+        print(
+            "paf dream ERROR: --dream-runner agy/gemini conflicts with default claude runner binary; "
+            "pass --claude-bin pointing to a non-claude wrapper or omit --dream-runner",
+            file=sys.stderr,
+        )
+        return 1
     effective_peer_bin = peer_bin or cfg["peer_bin"]
     effective_peer_model = peer_model or cfg["peer_model"]
     distill_candidates = [
