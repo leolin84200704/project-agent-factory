@@ -169,13 +169,35 @@ class TestCompressionGate(unittest.TestCase):
         self.assertFalse(res_no_ptr.passed)
         self.assertIn("https://docs.example.com/billing/cutover", res_no_ptr.missing_entities)
 
-        # 3. Missing hard entity rejected.
-        after_missing = {
-            "long-term-memory/rules.md": base_ltm + "- VP-19145 (PR #42, 2026-12-01): `max_retry_budget`.\n",
+        # 3. Missing hard entity rejected — even when that entity exists in an unrelated untouched file.
+        before_with_unrelated = {
+            **before,
+            "long-term-memory/unrelated-old.md": "# Unrelated\n- Mentions $12,500 from an old budget.\n",
         }
-        res_miss = cg.evaluate_compression_gate({j_rel: SAMPLE_JOURNAL}, before, after_missing)
+        after_missing = {
+            "long-term-memory/unrelated-old.md": before_with_unrelated["long-term-memory/unrelated-old.md"],
+            "long-term-memory/rules.md": base_ltm
+            + "- VP-19145 (PR #42, 2026-12-01): `max_retry_budget` in `RetryPolicy`, **shadow billing** (-18.5%).\n",
+            "archive/_index.md": (
+                "| 2026-12-01 | billing-cutover | https://docs.example.com/billing/cutover | "
+                "git show a1b2c3d:journal/2026-12-01-billing-cutover.md |\n"
+            ),
+        }
+        res_miss = cg.evaluate_compression_gate({j_rel: SAMPLE_JOURNAL}, before_with_unrelated, after_missing)
         self.assertFalse(res_miss.passed)
         self.assertIn("$12,500", res_miss.missing_entities)
+
+        # 3b. Archive git pointer referencing a different unrelated journal cannot satisfy recall.
+        after_wrong_ptr = {
+            "long-term-memory/rules.md": after_good["long-term-memory/rules.md"],
+            "archive/_index.md": (
+                "| 2026-10-01 | other | https://docs.example.com/billing/cutover | "
+                "git show deadbee:journal/2026-10-01-other.md |\n"
+            ),
+        }
+        res_wrong_ptr = cg.evaluate_compression_gate({j_rel: SAMPLE_JOURNAL}, before, after_wrong_ptr)
+        self.assertFalse(res_wrong_ptr.passed)
+        self.assertIn("https://docs.example.com/billing/cutover", res_wrong_ptr.missing_entities)
 
         # 4. Bloated distillation > 25% ratio rejected even with 100% recall.
         after_bloat = {
@@ -238,11 +260,17 @@ class TestCompressionGate(unittest.TestCase):
         self.assertIsNone(cap["agy_cid"])
         self.assertIsNone(cap["anti_cid"])
 
-        # 2. Dream ran on agy -> peer verifier selects claude and honors reject verdict.
+        # 2. Dream ran on agy -> peer verifier selects claude with strict toolless confinement flags.
+        claude_argv_capture = self.tmp / "claude-peer-argv.json"
         fake_claude_peer = write_executable(
             self.tmp / "fake-claude-peer",
             "#!/usr/bin/env python3\n"
-            "import json\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            f"Path({str(claude_argv_capture)!r}).write_text(json.dumps({{\n"
+            "    'argv': sys.argv[1:],\n"
+            "    'cwd': os.getcwd(),\n"
+            "}), encoding='utf-8')\n"
             "print(json.dumps({'result': json.dumps({\n"
             "    'verdict': 'reject', 'missing_invariants': ['VP-19145'], 'distortions': [], 'reason': 'Dropped ticket.'\n"
             "})}))\n",
@@ -254,10 +282,23 @@ class TestCompressionGate(unittest.TestCase):
             gate_result=dummy_gate,
             dream_runner="agy",
             peer_bin=str(fake_claude_peer),
+            peer_model="haiku",
+            peer_effort="low",
         )
         self.assertFalse(v_rej.approved)
         self.assertEqual(v_rej.peer_family, "claude")
         self.assertEqual(v_rej.missing_invariants, ["VP-19145"])
+        claude_cap = json.loads(claude_argv_capture.read_text(encoding="utf-8"))
+        c_argv = claude_cap["argv"]
+        self.assertEqual(c_argv[c_argv.index("--tools") + 1], "")
+        self.assertEqual(c_argv[c_argv.index("--permission-mode") + 1], "dontAsk")
+        self.assertEqual(c_argv[c_argv.index("--setting-sources") + 1], "user")
+        self.assertIn("--disable-slash-commands", c_argv)
+        self.assertIn("--strict-mcp-config", c_argv)
+        self.assertEqual(c_argv[c_argv.index("--max-turns") + 1], "4")
+        self.assertEqual(c_argv[c_argv.index("--model") + 1], "haiku")
+        self.assertEqual(c_argv[c_argv.index("--effort") + 1], "low")
+        self.assertNotEqual(Path(claude_cap["cwd"]).resolve(), root.resolve())
 
         # 3. Malformed JSON or contradictory approve-with-distortions fails closed.
         bad_json_peer = write_executable(self.tmp / "bad-peer", "#!/usr/bin/env python3\nprint('not-json')\n")

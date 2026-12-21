@@ -146,10 +146,12 @@ def load_journal_config(
 ) -> tuple[dict[str, Any], list[str]]:
     raw: dict[str, Any] = {}
     errors: list[str] = []
+    configured = False
     if override_cfg is not None:
         if not isinstance(override_cfg, dict):
             return {}, ["`rule_hygiene.journal` must be an object"]
         raw = override_cfg
+        configured = True
     else:
         cfg_path = repo / ".agent-verify.json"
         if cfg_path.is_file():
@@ -160,6 +162,7 @@ def load_journal_config(
                     if not isinstance(rh["journal"], dict):
                         return {}, ["`rule_hygiene.journal` must be an object"]
                     raw = rh["journal"]
+                    configured = True
             except (OSError, ValueError) as exc:
                 return {}, [f"invalid JSON in {cfg_path}: {exc}"]
 
@@ -205,6 +208,7 @@ def load_journal_config(
         max_sim = DEFAULT_MAX_SIMILARITY
 
     return {
+        "configured": configured,
         "dir": journal_dir.strip(),
         "enforce_since": enforce_since_date,
         "required_sections": req_sections,
@@ -327,6 +331,28 @@ def _load_siblings(repo: Path, journal_dir_rel: str) -> list[dict[str, Any]]:
     return out
 
 
+def _validate_bitemporal_fields(rel_path: str, meta: dict[str, Any], add: Any) -> None:
+    vf_date: dt.date | None = None
+    vu_date: dt.date | None = None
+    if "valid_from" in meta and meta["valid_from"] is not None:
+        vf_date = parse_iso_date(meta["valid_from"])
+        if vf_date is None:
+            add("bitemporal_valid_from", f"{rel_path}: invalid ISO date for `valid_from`: {meta['valid_from']!r}")
+    if "valid_until" in meta and meta["valid_until"] is not None:
+        vu_date = parse_iso_date(meta["valid_until"])
+        if vu_date is None:
+            add("bitemporal_valid_until", f"{rel_path}: invalid ISO date for `valid_until`: {meta['valid_until']!r}")
+    if vf_date is not None and vu_date is not None and vu_date < vf_date:
+        add(
+            "bitemporal_order",
+            f"{rel_path}: `valid_until` ({vu_date.isoformat()}) precedes `valid_from` ({vf_date.isoformat()})",
+        )
+    if "superseded_by" in meta and meta["superseded_by"] is not None:
+        sup = meta["superseded_by"]
+        if not isinstance(sup, str) or not sup.strip():
+            add("bitemporal_superseded_by", f"{rel_path}: `superseded_by` must be a non-empty string")
+
+
 def _validate_journal_record(
     rel_path: str,
     target_path: Path,
@@ -335,6 +361,7 @@ def _validate_journal_record(
     siblings: list[dict[str, Any]],
     *,
     respect_enforce_since: bool = False,
+    existing_file: bool = False,
     seen_overlap_pairs: set[tuple[str, str]] | None = None,
 ) -> list[dict[str, str]]:
     findings: list[dict[str, str]] = []
@@ -351,6 +378,20 @@ def _validate_journal_record(
     effective_date = file_date or meta_date
 
     enforce_since = cfg.get("enforce_since")
+    skip_legacy_schema = existing_file and (
+        not cfg.get("configured", False)
+        or (
+            respect_enforce_since
+            and isinstance(enforce_since, dt.date)
+            and effective_date is not None
+            and effective_date < enforce_since
+        )
+    )
+    if skip_legacy_schema:
+        if isinstance(meta, dict):
+            _validate_bitemporal_fields(rel_path, meta, add)
+        return findings
+
     if (
         respect_enforce_since
         and isinstance(enforce_since, dt.date)
@@ -400,25 +441,7 @@ def _validate_journal_record(
         if "distilled" not in meta or not isinstance(meta.get("distilled"), bool):
             add("frontmatter_distilled", f"{rel_path}: `distilled` must be a boolean (true/false) in frontmatter")
 
-        vf_date: dt.date | None = None
-        vu_date: dt.date | None = None
-        if "valid_from" in meta and meta["valid_from"] is not None:
-            vf_date = parse_iso_date(meta["valid_from"])
-            if vf_date is None:
-                add("bitemporal_valid_from", f"{rel_path}: invalid ISO date for `valid_from`: {meta['valid_from']!r}")
-        if "valid_until" in meta and meta["valid_until"] is not None:
-            vu_date = parse_iso_date(meta["valid_until"])
-            if vu_date is None:
-                add("bitemporal_valid_until", f"{rel_path}: invalid ISO date for `valid_until`: {meta['valid_until']!r}")
-        if vf_date is not None and vu_date is not None and vu_date < vf_date:
-            add(
-                "bitemporal_order",
-                f"{rel_path}: `valid_until` ({vu_date.isoformat()}) precedes `valid_from` ({vf_date.isoformat()})",
-            )
-        if "superseded_by" in meta and meta["superseded_by"] is not None:
-            sup = meta["superseded_by"]
-            if not isinstance(sup, str) or not sup.strip():
-                add("bitemporal_superseded_by", f"{rel_path}: `superseded_by` must be a non-empty string")
+        _validate_bitemporal_fields(rel_path, meta, add)
 
     headings, oversized_blocks = _scan_body_structure(body, cfg["max_code_block_lines"])
     for req in cfg["required_sections"]:
@@ -481,6 +504,7 @@ def check_journal_content(
     *,
     cfg: dict[str, Any] | None = None,
     respect_enforce_since: bool = False,
+    existing_file: bool = False,
 ) -> tuple[bool, list[dict[str, str]]]:
     repo = repo.expanduser().resolve()
     resolved_cfg, cfg_errors = load_journal_config(repo, override_cfg=cfg)
@@ -499,6 +523,7 @@ def check_journal_content(
         resolved_cfg,
         siblings,
         respect_enforce_since=respect_enforce_since,
+        existing_file=existing_file,
     )
     return len(findings) == 0, findings
 
@@ -582,6 +607,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--files", nargs="*", type=Path, default=None)
     parser.add_argument("--content-file", type=Path, default=None)
     parser.add_argument("--respect-enforce-since", action="store_true")
+    parser.add_argument("--existing-file", action="store_true")
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args(argv)
 
@@ -595,6 +621,7 @@ def main(argv: list[str] | None = None) -> int:
             args.files[0],
             content,
             respect_enforce_since=args.respect_enforce_since,
+            existing_file=args.existing_file,
         )
         checked = [args.files[0].as_posix()]
     else:

@@ -489,8 +489,7 @@ def execute_verify(
                     "output_tail": out,
                 }
             )
-        rule_hygiene_cfg = cfg.get("rule_hygiene")
-        if isinstance(rule_hygiene_cfg, dict) and rule_hygiene_cfg:
+        if "rule_hygiene" in cfg:
             t0 = time.monotonic()
             rh = _load_module("rule_hygiene", RULE_HYGIENE_PATH)
             rh_buf = io.StringIO()
@@ -510,17 +509,6 @@ def execute_verify(
                     "passed": bool(rh_ok),
                     "duration_sec": dur,
                     "output_tail": out,
-                }
-            )
-        elif rule_hygiene_cfg is not None and not isinstance(rule_hygiene_cfg, dict):
-            steps.append(
-                {
-                    "stage": "rule_hygiene",
-                    "command": "rule_hygiene.check_rule_hygiene",
-                    "exit_code": 1,
-                    "passed": False,
-                    "duration_sec": 0.0,
-                    "output_tail": "[rule_hygiene] .agent-verify.json `rule_hygiene` must be a JSON object",
                 }
             )
         stage_order = ("lint", "typecheck", "unit_test", "boot_smoke", "replay")

@@ -2227,6 +2227,21 @@ sys.exit(1)
     else:
         print("PASS 30 paf audit reports profile/legacy/demotion drift and strictly enforces private boundary")
 
+    # 31. `paf verify` fails closed when `.agent-verify.json` explicitly declares empty `rule_hygiene: {}`
+    rh_empty_repo = init_temp_git_repo()
+    rh_cfg = json.loads((rh_empty_repo / ".agent-verify.json").read_text(encoding="utf-8"))
+    rh_cfg["rule_hygiene"] = {}
+    (rh_empty_repo / ".agent-verify.json").write_text(json.dumps(rh_cfg, indent=2), encoding="utf-8")
+    r_rh_empty = run_paf(["verify", "--repo", str(rh_empty_repo), "--mode", "pre-push"], cwd=rh_empty_repo)
+    if r_rh_empty.returncode != 2 or "[FAIL] rule_hygiene" not in (r_rh_empty.stdout + r_rh_empty.stderr):
+        print(
+            f"FAIL 31 empty rule_hygiene object must fail closed: rc={r_rh_empty.returncode} "
+            f"out={r_rh_empty.stdout[-250:]!r} err={r_rh_empty.stderr[-250:]!r}"
+        )
+        failures += 1
+    else:
+        print("PASS 31 paf verify fails closed when rule_hygiene is an empty dict")
+
     return 1 if failures else 0
 
 

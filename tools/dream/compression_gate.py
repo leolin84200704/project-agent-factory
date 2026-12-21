@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -372,29 +373,41 @@ def _is_active_stm_ltm_path(rel: str) -> bool:
     return True
 
 
-def _archive_git_pointer_entries(archive_index_text: str) -> list[str]:
+def _archive_git_pointer_entries(
+    archive_index_text: str,
+    *,
+    allowed_paths: set[str] | None = None,
+) -> list[str]:
+    def _matches(entry: str) -> bool:
+        hits = list(GIT_SHOW_JOURNAL_RE.finditer(entry))
+        if not hits:
+            return False
+        if allowed_paths:
+            return any(m.group(2) in allowed_paths for m in hits)
+        return True
+
     entries: list[str] = []
     block: list[str] = []
     for line in archive_index_text.splitlines():
         if line.strip().startswith("|"):
             if block:
                 joined = "\n".join(block)
-                if GIT_SHOW_JOURNAL_RE.search(joined):
+                if _matches(joined):
                     entries.append(joined)
                 block = []
-            if GIT_SHOW_JOURNAL_RE.search(line):
+            if _matches(line):
                 entries.append(line)
         elif not line.strip():
             if block:
                 joined = "\n".join(block)
-                if GIT_SHOW_JOURNAL_RE.search(joined):
+                if _matches(joined):
                     entries.append(joined)
                 block = []
         else:
             block.append(line)
     if block:
         joined = "\n".join(block)
-        if GIT_SHOW_JOURNAL_RE.search(joined):
+        if _matches(joined):
             entries.append(joined)
     return entries
 
@@ -437,11 +450,19 @@ def evaluate_compression_gate(
         "\n".join(
             txt
             for rel, txt in sorted(repo_after_snapshot.items())
-            if _is_active_stm_ltm_path(rel)
+            if _is_active_stm_ltm_path(rel) and txt != repo_before_snapshot.get(rel)
         )
     )
     archive_index = repo_after_snapshot.get("archive/_index.md", "")
-    pointer_corpus = _normalize_pr_refs("\n".join(_archive_git_pointer_entries(archive_index)))
+    journal_targets = {p for p in source_map if p.startswith("journal/")}
+    pointer_corpus = _normalize_pr_refs(
+        "\n".join(
+            _archive_git_pointer_entries(
+                archive_index,
+                allowed_paths=journal_targets or None,
+            )
+        )
+    )
 
     all_entities: set[str] = set()
     for txt in source_map.values():
@@ -609,6 +630,7 @@ def verify_dream_with_peer_model(
     dream_runner: str = "claude",
     peer_bin: str | None = None,
     peer_model: str | None = None,
+    peer_effort: str | None = None,
     timeout_sec: int = DEFAULT_PEER_TIMEOUT_SEC,
 ) -> PeerVerdict:
     """Verify dream consolidation using the opposite model family; fails closed on error."""
@@ -659,6 +681,8 @@ def verify_dream_with_peer_model(
         ]
         if peer_model:
             cmd.extend(["--model", peer_model])
+        if peer_effort:
+            cmd.extend(["--effort", peer_effort])
         cmd.append(f"-p={prompt}")
     else:
         cmd = [
@@ -669,23 +693,46 @@ def verify_dream_with_peer_model(
             "json",
             "--json-schema",
             schema_str,
+            "--tools",
+            "",
+            "--permission-mode",
+            "dontAsk",
+            "--setting-sources",
+            "user",
+            "--disable-slash-commands",
             "--strict-mcp-config",
             "--mcp-config",
             '{"mcpServers":{}}',
+            "--max-turns",
+            "4",
         ]
         if peer_model:
             cmd.extend(["--model", peer_model])
+        if peer_effort:
+            cmd.extend(["--effort", peer_effort])
 
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=agent_root,
-            env=_sanitized_peer_env(peer_family),
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-            check=False,
-        )
+        if peer_family == "claude":
+            with tempfile.TemporaryDirectory(prefix="paf-dream-peer-") as empty_dir:
+                proc = subprocess.run(
+                    cmd,
+                    cwd=empty_dir,
+                    env=_sanitized_peer_env(peer_family),
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_sec,
+                    check=False,
+                )
+        else:
+            proc = subprocess.run(
+                cmd,
+                cwd=agent_root,
+                env=_sanitized_peer_env(peer_family),
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+                check=False,
+            )
     except subprocess.TimeoutExpired:
         return PeerVerdict(
             approved=False,

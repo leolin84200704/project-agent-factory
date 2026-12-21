@@ -410,6 +410,100 @@ class TestJournalHygiene(unittest.TestCase):
             )
             self.assertEqual(r_skip.returncode, 0, str(skip_path))
 
+    def test_hook_allows_legacy_edits_without_journal_config_but_blocks_new_bad_journals(self) -> None:
+        # Repo with NO .agent-verify.json (and therefore no rule_hygiene.journal block).
+        repo = self._init_repo(contract=None)
+        legacy = repo / "journal" / "2025-10-01-legacy-freeform.md"
+        legacy.write_text(
+            "---\ndate: 2025-10-01\nslug: legacy-freeform\ndistilled: false\n---\n\n# Old freeform notes\n",
+            encoding="utf-8",
+        )
+        existing_good = repo / "journal" / "2026-12-21-existing-topic.md"
+        existing_good.write_text(
+            make_valid_journal(date_str="2026-12-21", slug="existing-topic", related_tasks="[VP-505]"),
+            encoding="utf-8",
+        )
+
+        def run_hook(payload: dict) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["bash", str(JOURNAL_HOOK)],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                env=clean_env(),
+                check=False,
+            )
+
+        # Dream flipping distilled: true via Edit on existing legacy journal -> allowed (exit 0).
+        r_edit = run_hook(
+            {
+                "tool_name": "Edit",
+                "cwd": str(repo),
+                "tool_input": {
+                    "file_path": str(legacy),
+                    "old_string": "distilled: false",
+                    "new_string": "distilled: true",
+                },
+            }
+        )
+        self.assertEqual(r_edit.returncode, 0, r_edit.stdout + r_edit.stderr)
+
+        # Overwriting an existing legacy journal via Write -> allowed (exit 0) unless bi-temporal dates invert.
+        r_write_existing = run_hook(
+            {
+                "tool_name": "Write",
+                "cwd": str(repo),
+                "tool_input": {
+                    "file_path": str(legacy),
+                    "content": "---\ndate: 2025-10-01\nslug: legacy-freeform\ndistilled: true\n---\n\n# Updated\n",
+                },
+            }
+        )
+        self.assertEqual(r_write_existing.returncode, 0, r_write_existing.stdout + r_write_existing.stderr)
+
+        r_bad_bt = run_hook(
+            {
+                "tool_name": "Write",
+                "cwd": str(repo),
+                "tool_input": {
+                    "file_path": str(legacy),
+                    "content": (
+                        "---\ndate: 2025-10-01\nslug: legacy-freeform\ndistilled: true\n"
+                        "valid_from: 2026-12-20\nvalid_until: 2026-12-01\n---\n\n# Inverted\n"
+                    ),
+                },
+            }
+        )
+        self.assertEqual(r_bad_bt.returncode, 2, r_bad_bt.stdout + r_bad_bt.stderr)
+        self.assertIn("bitemporal_order", r_bad_bt.stderr)
+
+        # Creating a brand-new malformed or overlapping journal in an unconfigured repo -> BLOCKED (exit 2).
+        r_new_bad = run_hook(
+            {
+                "tool_name": "Write",
+                "cwd": str(repo),
+                "tool_input": {
+                    "file_path": str(repo / "journal" / "2026-12-21-brand-new-bad.md"),
+                    "content": "# Missing frontmatter and structured sections\n",
+                },
+            }
+        )
+        self.assertEqual(r_new_bad.returncode, 2, r_new_bad.stdout + r_new_bad.stderr)
+        self.assertIn("BLOCKED (journal_hygiene)", r_new_bad.stderr)
+
+        r_new_dup = run_hook(
+            {
+                "tool_name": "Write",
+                "cwd": str(repo),
+                "tool_input": {
+                    "file_path": str(repo / "journal" / "2026-12-21-another-slug.md"),
+                    "content": make_valid_journal(date_str="2026-12-21", slug="another-slug", related_tasks="[VP-505]"),
+                },
+            }
+        )
+        self.assertEqual(r_new_dup.returncode, 2, r_new_dup.stdout + r_new_dup.stderr)
+        self.assertIn("UPDATE the existing journal", r_new_dup.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -62,7 +62,7 @@ while True:
     cur = cur.parent
 
 candidate = None
-is_existing_edit = False
+file_existed = target.exists()
 
 if "content" in tool_input and isinstance(tool_input["content"], str):
     candidate = tool_input["content"]
@@ -75,7 +75,6 @@ elif tool_name == "Edit" or ("old_string" in tool_input and "new_string" in tool
     if not isinstance(old_s, str) or not isinstance(new_s, str) or old_s not in existing:
         sys.exit(0)
     candidate = existing.replace(old_s, new_s) if tool_input.get("replace_all") else existing.replace(old_s, new_s, 1)
-    is_existing_edit = True
 elif tool_name == "MultiEdit" or isinstance(tool_input.get("edits"), list):
     if not target.is_file():
         sys.exit(0)
@@ -89,10 +88,8 @@ elif tool_name == "MultiEdit" or isinstance(tool_input.get("edits"), list):
             sys.exit(0)
         buf = buf.replace(old_s, new_s) if item.get("replace_all") else buf.replace(old_s, new_s, 1)
     candidate = buf
-    is_existing_edit = True
 elif target.is_file():
     candidate = target.read_text(encoding="utf-8")
-    is_existing_edit = True
 
 if candidate is None:
     sys.exit(0)
@@ -107,7 +104,8 @@ ok, findings = jh.check_journal_content(
     repo,
     target,
     candidate,
-    respect_enforce_since=is_existing_edit,
+    respect_enforce_since=file_existed,
+    existing_file=file_existed,
 )
 if ok:
     sys.exit(0)
