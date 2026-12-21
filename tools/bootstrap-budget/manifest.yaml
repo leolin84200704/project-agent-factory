@@ -17,3 +17,7 @@ used_by:
   - fleet-bloat-report
 reversibility: reversible
 limitations: Checks tracked files only; untracked local scratch files are excluded by design.
+lifecycle:
+  purpose: Prevent session-start context bloat by capping always-loaded markdown byte, character, and word counts.
+  run_when: Every paf verify lint pass, GitHub Actions CI run, and weekly fleet-bloat-report survey.
+  retire_when: Harnesses enforce native deterministic startup token budgets with CI-verifiable failure gates.

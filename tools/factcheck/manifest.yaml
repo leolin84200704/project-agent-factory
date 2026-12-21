@@ -16,3 +16,7 @@ used_by:
   - require-factcheck-receipt.sh hook
 reversibility: reversible
 limitations: Standard and high tiers require live external model CLI availability and consume metered quota.
+lifecycle:
+  purpose: Require live command output receipts and opposite-family model audits before outbound text or DB writes.
+  run_when: Before outbound messages or DB mutations via paf factcheck and require-factcheck-receipt.sh.
+  retire_when: Native runtime tool gating provides cryptographically signed command-output verification receipts.

@@ -7,6 +7,7 @@
 
 | Name | Version | Reversibility | Entrypoint | Trigger | Used By |
 |---|---|---|---|---|---|
+| `ab-benchmark` | `1.0.0` | `reversible` | `tools/ab-benchmark/runner.py` | manual validation after bootstrap slimdown, LTM consolidation, or factory profile alignment | factory engineers verifying zero accuracy regressions across slimdown PRs |
 | `bootstrap-budget` | `1.1.0` | `reversible` | `framework/checks/bootstrap_budget.py` | paf verify lint and CI gate | paf verify, GitHub Actions CI, fleet-bloat-report |
 | `dream` | `1.1.0` | `semi-reversible` | `tools/dream/dream_engine.py` | nightly or manual instance memory consolidation via paf dream | paf dream CLI, framework/scripts/install-launchd.sh and run-dream.sh |
 | `dune-lint` | `1.1.0` | `reversible` | `framework/checks/dune_lint.py` | paf verify pre-push and CI gate | paf verify, paf lint-code, GitHub Actions CI |

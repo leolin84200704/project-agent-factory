@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from datetime import date
 import re
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 SEMVER_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ALLOWED_REVERSIBILITY = ("reversible", "semi-reversible", "irreversible")
 KEY_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(?:\s*(.*))?$")
 MAX_TOOL_DESCRIPTION_CHARS = 360
@@ -28,6 +30,9 @@ YAML_LEADING_INDICATORS = ("{", "}", "]", "|", ">", "*", "&", "%", "`", "!", "?"
 COMMON_STRING_FIELDS = ("name", "description", "version", "owner", "reversibility")
 COMMON_LIST_FIELDS = ("inputs", "outputs", "used_by")
 COMMON_STR_OR_LIST_FIELDS = ("trigger", "limitations")
+LIFECYCLE_REQUIRED_FIELDS = ("purpose", "run_when", "retire_when")
+LIFECYCLE_ALLOWED_FIELDS = ("purpose", "run_when", "retire_when", "expires_on")
+LIFECYCLE_PLACEHOLDERS = {"tbd", "todo", "n/a", "na", "none", "-", "\u2014", "unknown"}
 
 
 class ManifestParseError(ValueError):
@@ -209,8 +214,10 @@ def parse_simple_yaml(text: str) -> dict[str, Any]:
 
         if val_raw == "":
             i += 1
+            block_kind: str | None = None
+            child_indent: int | None = None
             items: list[str] = []
-            list_indent: int | None = None
+            mapping: dict[str, Any] = {}
             while i < n:
                 nxt = lines[i]
                 if not nxt.strip() or nxt.strip().startswith("#"):
@@ -219,18 +226,45 @@ def parse_simple_yaml(text: str) -> dict[str, Any]:
                 indent = len(nxt) - len(nxt.lstrip(" "))
                 if indent == 0:
                     break
-                if list_indent is None:
-                    list_indent = indent
-                if indent != list_indent:
-                    raise ManifestParseError(f"line {i + 1}: inconsistent list indentation under '{key}'")
-                item_text = nxt.strip()
-                if not item_text.startswith("- "):
+                if child_indent is None:
+                    child_indent = indent
+                if indent != child_indent:
+                    kind_label = block_kind or "nested"
                     raise ManifestParseError(
-                        f"line {i + 1}: expected '- <item>' list entry under '{key}', got '{item_text}'"
+                        f"line {i + 1}: inconsistent {kind_label} indentation under '{key}'"
                     )
-                items.append(_parse_scalar_value(item_text[2:], i + 1))
+                item_text = nxt.strip()
+                if block_kind is None:
+                    if item_text.startswith("- "):
+                        block_kind = "list"
+                    elif KEY_LINE_RE.match(item_text):
+                        block_kind = "mapping"
+                    else:
+                        raise ManifestParseError(
+                            f"line {i + 1}: expected '- <item>' or 'key: value' under '{key}', got '{item_text}'"
+                        )
+                if block_kind == "list":
+                    if not item_text.startswith("- "):
+                        raise ManifestParseError(
+                            f"line {i + 1}: expected '- <item>' list entry under '{key}', got '{item_text}'"
+                        )
+                    items.append(_parse_scalar_value(item_text[2:], i + 1))
+                else:
+                    sub_m = KEY_LINE_RE.match(item_text)
+                    if not sub_m:
+                        raise ManifestParseError(
+                            f"line {i + 1}: expected 'key: value' mapping entry under '{key}', got '{item_text}'"
+                        )
+                    sub_key = sub_m.group(1)
+                    sub_raw = (sub_m.group(2) or "").strip()
+                    if sub_key in mapping:
+                        raise ManifestParseError(f"line {i + 1}: duplicate key '{key}.{sub_key}'")
+                    if sub_raw == "":
+                        mapping[sub_key] = None
+                    else:
+                        mapping[sub_key] = _parse_scalar_value(sub_raw, i + 1)
                 i += 1
-            data[key] = items
+            data[key] = mapping if block_kind == "mapping" else items
             continue
 
         # Reject nested indented lines immediately following a scalar value (broken YAML shape).
@@ -308,6 +342,55 @@ def _safe_repo_rel_path(repo: Path, rel_str: str) -> Path | None:
     return resolved
 
 
+def _validate_lifecycle(
+    rel_manifest: str,
+    meta: dict[str, Any],
+    today: date,
+    local_errors: list[str],
+) -> None:
+    lc = meta.get("lifecycle")
+    if not isinstance(lc, dict):
+        local_errors.append(
+            f"{rel_manifest}: tool manifest requires mapping 'lifecycle' "
+            f"with {', '.join(LIFECYCLE_REQUIRED_FIELDS)}"
+        )
+        return
+    for key in lc:
+        if key not in LIFECYCLE_ALLOWED_FIELDS:
+            local_errors.append(
+                f"{rel_manifest}: unknown field 'lifecycle.{key}' "
+                f"(allowed: {', '.join(LIFECYCLE_ALLOWED_FIELDS)})"
+            )
+    for field in LIFECYCLE_REQUIRED_FIELDS:
+        val = lc.get(field)
+        if not isinstance(val, str) or not val.strip():
+            local_errors.append(f"{rel_manifest}: missing or empty string field 'lifecycle.{field}'")
+        elif val.strip().lower() in LIFECYCLE_PLACEHOLDERS:
+            local_errors.append(
+                f"{rel_manifest}: 'lifecycle.{field}' cannot be placeholder {val.strip()!r}"
+            )
+    if "expires_on" in lc:
+        raw_exp = lc["expires_on"]
+        if not isinstance(raw_exp, str) or not ISO_DATE_RE.match(raw_exp.strip()):
+            local_errors.append(
+                f"{rel_manifest}: 'lifecycle.expires_on' must be an ISO YYYY-MM-DD date string"
+            )
+        else:
+            exp_str = raw_exp.strip()
+            try:
+                exp_date = date.fromisoformat(exp_str)
+            except ValueError:
+                local_errors.append(
+                    f"{rel_manifest}: 'lifecycle.expires_on' has invalid calendar date '{exp_str}'"
+                )
+            else:
+                if exp_date < today:
+                    local_errors.append(
+                        f"{rel_manifest}: tool expired on {exp_str} (< {today.isoformat()}); "
+                        "delete zombie code or explicitly renew expires_on"
+                    )
+
+
 def validate_entry(
     kind: str,
     rel_manifest: str,
@@ -317,6 +400,8 @@ def validate_entry(
     enforce_tracked: bool,
     tracked: set[str],
     errors: list[str],
+    *,
+    today: date | None = None,
 ) -> dict[str, Any] | None:
     local_errors: list[str] = []
 
@@ -387,6 +472,8 @@ def validate_entry(
                     local_errors.append(f"{rel_manifest}: declared test '{t}' does not exist")
                 elif enforce_tracked and t not in tracked:
                     local_errors.append(f"{rel_manifest}: declared test '{t}' is not git-tracked")
+
+        _validate_lifecycle(rel_manifest, meta, today or date.today(), local_errors)
     else:
         entrypoint = rel_manifest
 
@@ -447,7 +534,14 @@ def render_catalog(tools: list[dict[str, Any]], skills: list[dict[str, Any]]) ->
     return "\n".join(lines)
 
 
-def validate_repo(repo: Path, *, check_catalog: bool, write_catalog: bool) -> int:
+def validate_repo(
+    repo: Path,
+    *,
+    check_catalog: bool,
+    write_catalog: bool,
+    today: date | None = None,
+) -> int:
+    effective_today = today or date.today()
     is_git, tracked, git_err = tracked_files(repo)
     errors: list[str] = []
     if git_err is not None:
@@ -477,7 +571,8 @@ def validate_repo(repo: Path, *, check_catalog: bool, write_catalog: bool) -> in
                 errors.append(f"{rel}: {exc}")
                 continue
             entry = validate_entry(
-                "tool", rel, td.name, meta, repo, enforce_tracked, tracked, errors
+                "tool", rel, td.name, meta, repo, enforce_tracked, tracked, errors,
+                today=effective_today,
             )
             if entry is not None:
                 tools_ok.append(entry)
@@ -543,14 +638,26 @@ def validate_repo(repo: Path, *, check_catalog: bool, write_catalog: bool) -> in
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=".", help="repository root (default: cwd)")
+    parser.add_argument("--today", default="", help="override YYYY-MM-DD date for expiry checks")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-catalog", action="store_true", help="fail if framework/_catalog.md drifted")
     mode.add_argument("--write-catalog", action="store_true", help="regenerate framework/_catalog.md")
     args = parser.parse_args()
+    today_val: date | None = None
+    if args.today:
+        if not ISO_DATE_RE.match(args.today.strip()):
+            print(f"FAILED manifest validation: invalid --today '{args.today}' (expected YYYY-MM-DD)")
+            return 1
+        try:
+            today_val = date.fromisoformat(args.today.strip())
+        except ValueError:
+            print(f"FAILED manifest validation: invalid calendar date --today '{args.today}'")
+            return 1
     return validate_repo(
         Path(args.repo).resolve(),
         check_catalog=args.check_catalog,
         write_catalog=args.write_catalog,
+        today=today_val,
     )
 
 

@@ -17,3 +17,7 @@ used_by:
   - framework/scripts/install-launchd.sh and run-dream.sh
 reversibility: semi-reversible
 limitations: Requires claude CLI for Phases 1-3 and peer CLI (agy or claude) when dual-model verification runs; dry-run and Phase 4 scoring run deterministically without LLM calls.
+lifecycle:
+  purpose: Consolidate episodic journals and STM updates into deduplicated LTM and refreshed L2 indexes across instances.
+  run_when: Scheduled launchd cadence (72h personal or nightly engineering) or manual paf dream CLI runs.
+  retire_when: Superseded by a benchmarked native consolidation mechanism with lower tokens and equal or better recall.

@@ -16,3 +16,7 @@ used_by:
   - factcheck.py
 reversibility: reversible
 limitations: Relies on benchmark table assumptions in framework/MODEL-BENCHMARK.md and must be updated when model lineups change.
+lifecycle:
+  purpose: Assign explicit planner, executor, and opposite-family reviewer models and effort tiers by task risk.
+  run_when: Task startup via paf select-model and every paf_watcher consensus round.
+  retire_when: Native multi-vendor harness routing exposes deterministic risk-tiered opposite-family model selection.

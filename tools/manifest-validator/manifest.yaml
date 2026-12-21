@@ -15,4 +15,8 @@ used_by:
   - paf verify
   - GitHub Actions CI
 reversibility: reversible
-limitations: Parses a strict flat YAML subset with lists and block scalars rather than full arbitrary YAML anchors.
+limitations: Parses a strict YAML subset with 1-level mappings, lists, and block scalars rather than arbitrary YAML anchors.
+lifecycle:
+  purpose: Enforce tool/skill manifest contracts, anti-zombie lifecycle fields, and zero drift in framework/_catalog.md.
+  run_when: Every paf verify lint pass and GitHub Actions CI run.
+  retire_when: Replaced by a native harness plugin registry that validates lifecycle contracts and generates the catalog.

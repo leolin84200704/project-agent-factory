@@ -16,3 +16,7 @@ used_by:
   - GitHub Actions CI
 reversibility: reversible
 limitations: Checks only tracked markdown files and rules declared in .agent-verify.json.
+lifecycle:
+  purpose: Prevent markdown bloat, verbose enforced-by prose, incident stories, legacy files, and zombie child gadgets in CI.
+  run_when: Every paf verify lint/post-merge check and GitHub Actions CI run.
+  retire_when: All markdown size, narrative, and gadget-lifecycle checks are enforced natively by a unified factory linter.

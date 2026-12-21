@@ -17,3 +17,7 @@ used_by:
   - fleet drift audits
 reversibility: semi-reversible
 limitations: Mutates user-level harness config files under HOME unless --check is passed.
+lifecycle:
+  purpose: Keep global Claude Code and Antigravity L0 files, SessionStart bridges, and CORE.md guards synced from one source.
+  run_when: Manual machine setup via paf sync or drift audits via --check.
+  retire_when: A native cross-harness config sync mechanism replaces user-level ~/.claude and ~/.gemini mirrors.

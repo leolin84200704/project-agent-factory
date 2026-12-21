@@ -15,3 +15,7 @@ used_by:
   - paf dream consolidation runs
 reversibility: semi-reversible
 limitations: Refuses CORE.md targets and duplicate remote branches; queues locally (exit 3) when offline or gh fails.
+lifecycle:
+  purpose: Upstream reusable lessons from child instances to factory PRs via ephemeral worktrees without touching main.
+  run_when: Manual or dream-triggered paf propose-lesson calls when a cross-instance lesson settles.
+  retire_when: Replaced by a native cross-repo lesson-intake pipeline with equivalent provenance checks and offline queuing.

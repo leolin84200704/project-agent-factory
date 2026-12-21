@@ -17,3 +17,7 @@ used_by:
   - all memory-agent and code-agent instances
 reversibility: semi-reversible
 limitations: Rewrites score and links frontmatter fields in place; relies on git history to revert unintended edits.
+lifecycle:
+  purpose: Recompute decay scores, auto-links, and compact L2 _index.md routing tables from frontmatter.
+  run_when: Manual paf score runs, session closeouts, and nightly dream Phase 4.
+  retire_when: Replaced by an indexed retrieval backend benchmarked to match or beat L2 routing precision at lower token cost.
