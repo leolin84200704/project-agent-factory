@@ -1,0 +1,17 @@
+name: ab-benchmark
+description: Reproducible Before-vs-After A/B benchmark runner evaluating accuracy, turns, tool calls, token volume, cost, and latency across child agent repositories using isolated detached git worktrees.
+version: 1.0.0
+owner: project-agent-factory
+trigger: manual validation after bootstrap slimdown, LTM consolidation, or factory profile alignment
+entrypoint: tools/ab-benchmark/runner.py
+tests:
+  - tools/ab-benchmark/test_ab_benchmark.py
+inputs:
+  - golden benchmark suite JSON (tools/ab-benchmark/suite.json)
+  - committed before/after git refs across child repositories
+outputs:
+  - structured per-run JSON metrics and Before-vs-After Markdown regression report
+used_by:
+  - factory engineers verifying zero accuracy regressions across slimdown PRs
+reversibility: reversible
+limitations: Requires claude or agy CLI with active model quota for LLM cases; always removes temporary detached worktrees on exit.
