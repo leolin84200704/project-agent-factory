@@ -1,17 +1,21 @@
-# Consensus merge: the full rules
+# Consensus Merge & Model Selection Rules
 
-> Read this before opening a PR that will go through `paf ship --consensus`, and before any merge.
-> `AGENTS.md` keeps the short form. The text below was moved here from `AGENTS.md` unchanged.
+> `profiles/engineering.md` holds the short form. Read before `paf ship --consensus`, `paf drive-consensus`, or any merge.
 
-- **雙信任區與雙異質模型持久化 Session PR 共識閉環（Leo 定版 2026-11-16）**：
-  - **標準五步交付流水線（`paf ship --consensus` / `paf drive-consensus`）**：`開 PR -> 直接呼叫另一家族模型（claude <-> gemini），兩個模型各自維持同一個持久化 session（claude --session-id/--resume、agy --conversation）來回討論與修正 -> 對最新 headRefOid 達成 SHA-pinned approve 共識且 CI 全綠後立即自己 merge -> 關閉並清理兩個共識 session -> 跑 post-merge 測試，若有設定 deploy 則執行 deploy 並在 deploy 後再測試一次（失敗自動回滾）`。任何 Agent **嚴禁偽造或代簽非自身所屬的 `model_family`**；同一家族的多個 session 共用一個標籤，所以**寫這個 PR 的 session 不得在自己的 PR 上留 `role: "reviewer"` 簽章**，同家族的反對意見只能由沒有寫這份 code 的 session 撤回。只有在超過 `max_rounds` 死鎖或涉及消費者 UX／產品偏好決策（`needs_human_decision: true`）時才詢問 Leo。權限／治理規則檔案的 PR 一樣直接由異質模型共識確認（見安全邊界 1）。
-  - **達成共識後自己 Merge（零多餘詢問，含四條安全邊界）**：
-    - **個人倉庫（`.agent-verify.json` `zone: "autonomous"`）**：一旦雙異質模型對最新 SHA 達成共識且 GitHub Actions CI 全綠，立即自己執行原子合併（`gh pr merge --squash --match-head-commit <SHA>`）、刪除遠端分支、關閉兩個共識 session、執行 `post-merge` 驗收，若有 `deploy` 設定則執行部署並在部署後再測試一次（失敗自動開立 revert PR 善後），**絕不在達成共識後再請 Leo 確認或按 merge**。
-    - **安全邊界 1（規則與權限檔案：異質模型共識直接確認，惟 `human_only_files` 永遠須由 Leo 親自核准）**：PR 修改賦予 Agent 權限或驗收基準的檔案（`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`WORK-LOOP.md`、`PERMISSIONS.md`、`FEEDBACK.md`、`.agent-verify.json`、`.claude/settings*.json`、`.gemini/settings*.json`、`bin/paf`、hooks、githooks、workflows、`launchd/`、`DailyJob/`、skills）時，只要雙異質模型對最新 SHA 達成 `approve` 共識且 CI 全綠，就跟一般 PR 一樣直接合併，不再等 Leo 確認。只有三種例外一律停在 `PAUSED_FOR_GOVERNANCE_APPROVAL` 等 Leo 確認一次（`--approved-governance`）：（a）PR 觸碰 `.agent-verify.json` `human_only_files` 列出的僅限人工修改底線（如頂層 `CORE.md`）或試圖將其從 `human_only_files` 移除；（b）缺少雙模型共識（例如僅有單一模型的 blind review receipt）；或（c）個別倉庫在基底分支 `.agent-verify.json` 顯式設了 `"governance_requires_human": true`。PR 描述要寫清楚規則或權限改了什麼，讓 Leo 事後看得到。
-    - **安全邊界 2（衝突重建必須重簽新 SHA）**：若前一筆剛合入 `main` 的 PR 造成衝突使 `gh pr merge` 失敗（`paf` fail-closed 停下），由 Agent 從新 `main` 重建分支並重跑測試與 CI；重建後產生了新的 `headRefOid`，**必須由另一家族模型對新 SHA 補簽一次 `approve`**（可用 `git range-diff` 快速核對衝突解法）才能合併，絕不繞過 SHA 鎖定直接 merge 未簽核的新 commit。
-    - **安全邊界 3（公司／團隊倉庫 `zone: "guarded"` 白名單與人類審核）**：僅當目標分支屬於 `.agent-verify.json` 的 `staging_branches` 白名單（預設 `staging`、`stage_test`）時才在共識與測試全綠後自動合併（含若有 staging deploy 則部署後再測）；**其餘所有目標分支（`main`、`master`、`release/*` 等）一律停在 `PAUSED_FOR_MAIN_APPROVAL` 等 Leo 給 `approve`**。模型共識**絕不取代公司要求的人類同事 Code Review**（設有分支保護審查規則時 GitHub `reviewDecision` 為 `REVIEW_REQUIRED` 或 `CHANGES_REQUESTED` 會直接阻斷 `paf`；未開 GitHub 保護的倉庫則依各工作區 `CLAUDE.md` 更嚴規則為準，例如 LIS 工作區規定 release PR 由 Leo 本人按 merge）。
-    - **安全邊界 4（綁定特定機器的部署與合後動作）**：`.agent-verify.json` 的 `post_merge_check` 會在執行 merge 的那台機器上跑，只放跨機可攜測試；重載常駐 daemon 或特定宿主機部署則搭配 `commands.deploy`、`commands.post_deploy_check` 與 `deploy_host` 指定宿主機執行（或由宿主端 pull 後執行）。
-- **任務進件與檢測審查強制自評模型（Leo 定版 2026-11-16）**：
-  - 每次收到新 ticket 或新任務時，第一步先執行 `paf select-model`（依據 `framework/MODEL-BENCHMARK.md` 與 `framework/scripts/model_router.py`），按範圍與風險分出 `trivial / standard / complex / critical` 四級，明確決定哪一個模型做 **規劃（`planner`）**、哪一個模型做 **執行（`executor`）**、哪一個模型做 **檢測審查（`reviewer`）**。
-  - 每次呼叫模型進行檢測評斷、盲審 subagent 或雙模型 PR 共識審查時，都必須先依實際 diff 與風險自評選模並顯式傳入 `--model` 與 `--effort`（`paf ship --consensus`、`paf drive-consensus` 與 `paf watch-prs` 已內建每輪自動評斷與爭議升階），禁止不帶參數直接繼承互動環境的高延遲預設模型。
-- **PR 分支更新與鎖定 SHA**：日常單輪交付維持一個 PR 一個 head；進入雙模型 PR 共識討論時，允許在同一支未合併 PR 上推共識修正 commit（`paf ship --open-for-consensus`），但任何舊 SHA 的簽章立即失效，最終 merge 一律帶 `--match-head-commit <verified_sha>` 鎖定雙方共識簽核且 CI 全綠的精確 SHA（2026-08-18~19 實測：不鎖 head 曾導致 GitHub 合併舊 SHA）。
+## Five-Step Pipeline (`paf ship --consensus` / `paf drive-consensus`)
+1. **Open PR** after `paf verify --mode pre-push` passes (never push directly to `main`/`master`).
+2. **Heterogeneous peer review** (`claude` <-> `gemini`): each side keeps one persistent session (`claude --session-id/--resume`, `agy --conversation`). Every review/fix turn auto-selects `--model` and `--effort` via `model_router.select_pr_models()` (`framework/MODEL-BENCHMARK.md`).
+3. **Atomic SHA-pinned merge**: on active-SHA `approve` + green CI, run `gh pr merge --squash --match-head-commit <SHA>` and delete the remote branch.
+4. **Teardown**: close both model sessions and remove temporary PR worktrees immediately after merge.
+5. **Post-merge & deploy**: run `commands.post_merge_check`; if `commands.deploy` is configured on matching `deploy_host`, deploy then run `commands.post_deploy_check` (auto-revert on failure).
+
+## Trust Zones & Four Safety Boundaries
+- **Anti-spoofing & markers**: never forge another `model_family`; authoring session never posts `role: "reviewer"` on its own PR; GitHub's native "Approve" button does not satisfy `<!-- paf-consensus: ... -->`. Any active-SHA `request_changes` or `needs_human_decision: true` blocks regardless of family.
+- **Boundary 1 — Governance & `human_only_files`**: PRs touching rules, hooks, workflows, `bin/paf`, or skills auto-merge on dual-model `approve` + green CI (state changes in PR body). Pause at `PAUSED_FOR_GOVERNANCE_APPROVAL` (`--approved-governance`) ONLY when: (a) touching or stripping `.agent-verify.json` `human_only_files` (e.g. `CORE.md`); (b) lacking dual-model consensus; or (c) base branch sets `"governance_requires_human": true`.
+- **Boundary 2 — Conflict rebuild**: if base conflict fails `gh pr merge`, rebuild onto `origin/main`, re-verify CI, and get a fresh peer `approve` on the new `headRefOid`.
+- **Boundary 3 — Guarded repos (`zone: "guarded"`)**: auto-merge ONLY into `staging_branches` (`staging`, `stage_test`). All other targets (`main`, `master`, `release/*`) pause at `PAUSED_FOR_MAIN_APPROVAL` (`--approved-main`). Consensus never replaces required human colleague review (`reviewDecision` `REVIEW_REQUIRED`/`CHANGES_REQUESTED` blocks `paf`; stricter workspace `CLAUDE.md` rules win).
+- **Boundary 4 — Portable checks vs `deploy_host`**: keep `post_merge_check` cross-host portable; bind daemon reloads and VPN deploys to `commands.deploy` / `commands.post_deploy_check` + `deploy_host`.
+
+## Escalation & Model Selection
+- Escalate to Leo ONLY on `> max_rounds` deadlock (`PAUSED_FOR_CONSENSUS_TIEBREAK`), `needs_human_decision: true`, Boundary 1 exceptions, or Boundary 3 non-staging targets.
+- Start every task with `paf select-model` (`trivial`/`standard`/`complex`/`critical`) to assign `planner`, `executor`, and `reviewer` with explicit `--model` and `--effort`.

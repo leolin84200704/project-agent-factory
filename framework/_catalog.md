@@ -25,12 +25,9 @@
 
 | Name | Version | Reversibility | Doc | Trigger | Used By |
 |---|---|---|---|---|---|
-| `debugging` | `1.0.0` | `reversible` | `skills/debugging/SKILL.md` | debugging failures, flaky tests, or production anomalies | engineering agents |
-| `general` | `1.0.0` | `reversible` | `skills/general/SKILL.md` | general engineering triage and behavior-first implementation tasks | engineering agents |
-| `git` | `1.0.0` | `semi-reversible` | `skills/git/SKILL.md` | git branching, staging, committing, or pushing changes | code-agent instances |
-| `high-trust-repo` | `1.1.0` | `semi-reversible` | `skills/high-trust-repo/SKILL.md` | creating a new product repository or slimming an existing repo to High-Trust standards | engineering agents, meta-agent onboarding |
-| `ship` | `2.0.0` | `semi-reversible` | `skills/ship/SKILL.md` | shipping a verified feature branch via paf ship --consensus | engineering agents, paf ship CLI |
+| `high-trust-repo` | `1.2.0` | `semi-reversible` | `skills/high-trust-repo/SKILL.md` | creating a new product repository or slimming an existing repo to High-Trust standards | engineering agents, meta-agent onboarding |
+| `ship` | `2.1.0` | `semi-reversible` | `skills/ship/SKILL.md` | shipping a verified feature branch via paf ship --consensus | engineering agents, paf ship CLI |
 | `ticket-attachment-to-md` | `1.0.0` | `reversible` | `skills/ticket-attachment-to-md/SKILL.md` | converting ticket PDF, spreadsheet, document, or image attachments | engineering agents, personal agents |
 | `ticket-requirements-clarify` | `1.0.0` | `reversible` | `skills/ticket-requirements-clarify/SKILL.md` | ambiguous ticket scope, unclear acceptance criteria, or user asks to clarify ticket requirements | engineering agents, work-loop Steps 2-4 |
 | `verify` | `1.1.0` | `reversible` | `skills/verify/SKILL.md` | verifying changes before opening or updating a pull request | engineering agents, ship skill |
-| `work-loop` | `2.0.0` | `semi-reversible` | `skills/work-loop/SKILL.md` | work loop {ticket_id}; 處理 ticket {ticket_id}; 執行 {ticket_id}; handling a formal engineering ticket or wave task | code-agent instances |
+| `work-loop` | `2.1.0` | `semi-reversible` | `skills/work-loop/SKILL.md` | work loop {ticket_id}; 處理 ticket {ticket_id}; handling a formal engineering ticket or wave task | code-agent instances |

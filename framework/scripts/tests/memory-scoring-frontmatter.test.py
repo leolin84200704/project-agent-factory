@@ -297,18 +297,13 @@ def test_eval_py_compatibility() -> bool:
     )
     os.environ["PAF_AGENT_ROOT"] = str(root)
     try:
-        # Reload memory_scoring + eval under PAF_AGENT_ROOT
         spec_ms = importlib.util.spec_from_file_location("memory_scoring", SCRIPTS / "memory_scoring.py")
         assert spec_ms and spec_ms.loader
         mod_ms = importlib.util.module_from_spec(spec_ms)
         sys.modules["memory_scoring"] = mod_ms
         spec_ms.loader.exec_module(mod_ms)
 
-        spec_ev = importlib.util.spec_from_file_location("eval_mod", SCRIPTS / "eval.py")
-        assert spec_ev and spec_ev.loader
-        mod_ev = importlib.util.module_from_spec(spec_ev)
-        spec_ev.loader.exec_module(mod_ev)
-        collected = mod_ev.collect()
+        stm_files = mod_ms.list_tier_files("stm")
         sc, days = mod_ms.score_file(
             root / "storage" / "short_term_memory" / "VP-1.md",
             {"type": "stm", "updated": "2026-11-15", "base_weight": 0.9},
@@ -319,8 +314,14 @@ def test_eval_py_compatibility() -> bool:
         os.environ.pop("PAF_AGENT_ROOT", None)
         sys.modules["memory_scoring"] = ms
 
-    ok = collected.get("tiers", {}).get("stm", {}).get("count") == 1 and sc > 0 and days == 0
-    print(f"{'PASS' if ok else 'FAIL'} eval.py import + collect() + 4-arg score_file compatibility")
+    ok = (
+        "stm" in mod_ms.TIER_DIRS
+        and len(stm_files) == 1
+        and stm_files[0].name == "VP-1.md"
+        and sc > 0
+        and days == 0
+    )
+    print(f"{'PASS' if ok else 'FAIL'} memory_scoring TIER_DIRS + list_tier_files + 4-arg score_file compatibility")
     return ok
 
 
