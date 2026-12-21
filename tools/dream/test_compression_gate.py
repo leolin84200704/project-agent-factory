@@ -1,0 +1,598 @@
+#!/usr/bin/env python3
+"""Behavioral tests for tools/dream/compression_gate.py and dream_engine.py verification retries."""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import fcntl
+import importlib.util
+import io
+import json
+import os
+import shutil
+import stat
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TOOL_DIR = Path(__file__).resolve().parent
+COMPRESSION_GATE_PY = TOOL_DIR / "compression_gate.py"
+DREAM_ENGINE_PY = TOOL_DIR / "dream_engine.py"
+
+
+def _load_mod(name: str, path: Path):
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+cg = _load_mod("paf_test_compression_gate", COMPRESSION_GATE_PY)
+dream_engine = _load_mod("paf_test_dream_engine_cg", DREAM_ENGINE_PY)
+
+
+def write_executable(path: Path, body: str) -> Path:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return path
+
+
+SAMPLE_JOURNAL = (
+    "---\n"
+    "date: 2026-12-01\n"
+    "slug: billing-cutover\n"
+    "topics: [billing, latency]\n"
+    "related_tasks: [VP-19145]\n"
+    "distilled: false\n"
+    "---\n\n"
+    "## Facts\n"
+    "- Ticket VP-19145 shipped via PR #42 on 2026-12-01 saving $12,500 and cutting p99 by -18.5%.\n"
+    "- Spec lives at https://docs.example.com/billing/cutover.\n"
+    "- Background context padding: " + ("verbose operational narrative details " * 45) + "\n\n"
+    "## Decisions\n"
+    "- Keep `max_retry_budget` pinned in `RetryPolicy`.\n"
+    "- Enable **shadow billing** before cutover.\n\n"
+    "## Next\n"
+    "- Watch canary metrics.\n\n"
+    "## Refs\n"
+    "- PR #42\n"
+)
+
+
+class TestCompressionGate(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="dream-cg-test-"))
+        self._prev_agy_lock = os.environ.get("PAF_AGY_LOCK")
+        os.environ["PAF_AGY_LOCK"] = str(self.tmp / "agy.lock")
+
+    def tearDown(self) -> None:
+        if self._prev_agy_lock is None:
+            os.environ.pop("PAF_AGY_LOCK", None)
+        else:
+            os.environ["PAF_AGY_LOCK"] = self._prev_agy_lock
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _make_instance(self, *, dream_cfg: dict | None = None) -> Path:
+        root = self.tmp / "agent"
+        if root.exists():
+            shutil.rmtree(root)
+        (root / ".agent-factory").mkdir(parents=True)
+        cfg: dict = {
+            "instance": "demo-dream",
+            "profile": "engineering",
+            "index_style": "code",
+            "build_journal_index": True,
+        }
+        if dream_cfg is not None:
+            cfg["dream"] = dream_cfg
+        (root / ".agent-factory" / "instance.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        (root / "storage" / "short_term_memory").mkdir(parents=True)
+        (root / "long-term-memory").mkdir(parents=True)
+        (root / "archive").mkdir(parents=True)
+        (root / "journal").mkdir(parents=True)
+        (root / "long-term-memory" / "rules.md").write_text(
+            "---\nid: rules\ntype: ltm\nupdated: 2026-12-01\nsummary: Core rules\n---\n\n# Rules\n",
+            encoding="utf-8",
+        )
+        (root / "journal" / "2026-12-01-billing-cutover.md").write_text(SAMPLE_JOURNAL, encoding="utf-8")
+        return root
+
+    def test_extract_hard_entities_and_selection(self) -> None:
+        entities = cg.extract_hard_entities(SAMPLE_JOURNAL)
+        expected = {
+            "VP-19145",
+            "PR #42",
+            "2026-12-01",
+            "$12,500",
+            "-18.5%",
+            "https://docs.example.com/billing/cutover",
+            "max_retry_budget",
+            "RetryPolicy",
+            "shadow billing",
+        }
+        self.assertTrue(expected.issubset(entities), f"missing {expected - entities}")
+
+        root = self._make_instance()
+        # Add a fresh isolated journal (not selected) and two fresh journals sharing a task (both selected).
+        (root / "journal" / "2026-12-20-fresh-solo.md").write_text(
+            "---\ndate: 2026-12-20\nslug: fresh-solo\nrelated_tasks: [VP-1]\ndistilled: false\n---\n",
+            encoding="utf-8",
+        )
+        (root / "journal" / "2026-12-19-shared-a.md").write_text(
+            "---\ndate: 2026-12-19\nslug: shared-a\nrelated_tasks: [VP-2]\ndistilled: false\n---\n",
+            encoding="utf-8",
+        )
+        (root / "journal" / "2026-12-20-shared-b.md").write_text(
+            "---\ndate: 2026-12-20\nslug: shared-b\nrelated_tasks: [VP-2]\ndistilled: false\n---\n",
+            encoding="utf-8",
+        )
+        (root / "journal" / "2026-11-01-already-done.md").write_text(
+            "---\ndate: 2026-11-01\nslug: already-done\nrelated_tasks: [VP-3]\ndistilled: true\n---\n",
+            encoding="utf-8",
+        )
+        selected = [p.name for p in cg.select_journals_for_distillation(root, today=dt.date(2026, 12, 21))]
+        self.assertEqual(
+            selected,
+            [
+                "2026-12-01-billing-cutover.md",
+                "2026-12-19-shared-a.md",
+                "2026-12-20-shared-b.md",
+            ],
+        )
+
+    def test_gate_ratio_entity_recall_git_pointer_and_bitemporal_validation(self) -> None:
+        j_rel = "journal/2026-12-01-billing-cutover.md"
+        base_ltm = "---\nid: rules\ntype: ltm\nupdated: 2026-12-01\nsummary: Core\n---\n\n# Rules\n"
+        before = {j_rel: SAMPLE_JOURNAL, "long-term-memory/rules.md": base_ltm}
+
+        # 1. Concise lossless distillation using active LTM + archive/_index.md git-pointer passes <= 25%.
+        after_good = {
+            "long-term-memory/rules.md": base_ltm
+            + "- VP-19145 (PR #42, 2026-12-01): `max_retry_budget` in `RetryPolicy`, **shadow billing** ($12,500, -18.5%).\n",
+            "archive/_index.md": (
+                "| Date | Entry | Refs | Git Pointer |\n"
+                "| 2026-12-01 | billing-cutover | https://docs.example.com/billing/cutover | "
+                "git show a1b2c3d:journal/2026-12-01-billing-cutover.md |\n"
+            ),
+        }
+        res_ok = cg.evaluate_compression_gate({j_rel: SAMPLE_JOURNAL}, before, after_good, max_retention_ratio=0.25)
+        self.assertTrue(res_ok.passed, res_ok.reasons)
+        self.assertLessEqual(res_ok.retention_ratio, 0.25)
+        self.assertEqual(res_ok.missing_entities, [])
+
+        # 2. Archive entry without valid `git show <sha>:journal/...` pointer cannot satisfy recall.
+        after_no_ptr = {
+            "long-term-memory/rules.md": after_good["long-term-memory/rules.md"],
+            "archive/_index.md": "| 2026-12-01 | billing-cutover | https://docs.example.com/billing/cutover | none |\n",
+        }
+        res_no_ptr = cg.evaluate_compression_gate({j_rel: SAMPLE_JOURNAL}, before, after_no_ptr)
+        self.assertFalse(res_no_ptr.passed)
+        self.assertIn("https://docs.example.com/billing/cutover", res_no_ptr.missing_entities)
+
+        # 3. Missing hard entity rejected — even when that entity exists in an unrelated untouched file.
+        before_with_unrelated = {
+            **before,
+            "long-term-memory/unrelated-old.md": "# Unrelated\n- Mentions $12,500 from an old budget.\n",
+        }
+        after_missing = {
+            "long-term-memory/unrelated-old.md": before_with_unrelated["long-term-memory/unrelated-old.md"],
+            "long-term-memory/rules.md": base_ltm
+            + "- VP-19145 (PR #42, 2026-12-01): `max_retry_budget` in `RetryPolicy`, **shadow billing** (-18.5%).\n",
+            "archive/_index.md": (
+                "| 2026-12-01 | billing-cutover | https://docs.example.com/billing/cutover | "
+                "git show a1b2c3d:journal/2026-12-01-billing-cutover.md |\n"
+            ),
+        }
+        res_miss = cg.evaluate_compression_gate({j_rel: SAMPLE_JOURNAL}, before_with_unrelated, after_missing)
+        self.assertFalse(res_miss.passed)
+        self.assertIn("$12,500", res_miss.missing_entities)
+
+        # 3b. Archive git pointer referencing a different unrelated journal cannot satisfy recall.
+        after_wrong_ptr = {
+            "long-term-memory/rules.md": after_good["long-term-memory/rules.md"],
+            "archive/_index.md": (
+                "| 2026-10-01 | other | https://docs.example.com/billing/cutover | "
+                "git show deadbee:journal/2026-10-01-other.md |\n"
+            ),
+        }
+        res_wrong_ptr = cg.evaluate_compression_gate({j_rel: SAMPLE_JOURNAL}, before, after_wrong_ptr)
+        self.assertFalse(res_wrong_ptr.passed)
+        self.assertIn("https://docs.example.com/billing/cutover", res_wrong_ptr.missing_entities)
+
+        # 4. Bloated distillation > 25% ratio rejected even with 100% recall.
+        after_bloat = {
+            "long-term-memory/rules.md": after_good["long-term-memory/rules.md"] + ("extra bloat line\n" * 40),
+            "archive/_index.md": after_good["archive/_index.md"],
+        }
+        res_bloat = cg.evaluate_compression_gate({j_rel: SAMPLE_JOURNAL}, before, after_bloat, max_retention_ratio=0.25)
+        self.assertFalse(res_bloat.passed)
+        self.assertGreater(res_bloat.retention_ratio, 0.25)
+        self.assertTrue(any("retention ratio" in r for r in res_bloat.reasons))
+
+        # 5. Bi-temporal inversion (`valid_until < valid_from`) in modified frontmatter rejected.
+        after_bad_dates = {
+            "long-term-memory/rules.md": (
+                "---\nid: rules\ntype: ltm\nupdated: 2026-12-01\nvalid_from: 2026-12-20\nvalid_until: 2026-12-01\n"
+                "summary: Core\n---\n\n# Rules\n"
+                "- VP-19145 (PR #42, 2026-12-01): `max_retry_budget` in `RetryPolicy`, **shadow billing** ($12,500, -18.5%).\n"
+            ),
+            "archive/_index.md": after_good["archive/_index.md"],
+        }
+        res_bt = cg.evaluate_compression_gate({j_rel: SAMPLE_JOURNAL}, before, after_bad_dates)
+        self.assertFalse(res_bt.passed)
+        self.assertTrue(res_bt.bitemporal_errors)
+
+    def test_peer_model_env_sanitization_opposite_family_and_fail_closed(self) -> None:
+        root = self._make_instance()
+        dummy_gate = cg.GateResult(True, 2000, 300, 0.15, 0.25, ["VP-19145"], [], [], [])
+        env_capture = self.tmp / "peer-env.json"
+
+        # 1. Dream ran on claude -> peer verifier selects gemini (agy) and scrubs conversation env vars.
+        fake_agy = write_executable(
+            self.tmp / "fake-agy",
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            f"Path({str(env_capture)!r}).write_text(json.dumps({{\n"
+            "    'agy_cid': os.environ.get('AGY_CONVERSATION_ID'),\n"
+            "    'anti_cid': os.environ.get('ANTIGRAVITY_CONVERSATION_ID'),\n"
+            "    'anti_ls': os.environ.get('ANTIGRAVITY_LS_ADDRESS'),\n"
+            "    'argv': sys.argv[1:],\n"
+            "    'cwd': os.getcwd(),\n"
+            "}), encoding='utf-8')\n"
+            "print(json.dumps({'structured_output': {\n"
+            "    'verdict': 'approve', 'missing_invariants': [], 'distortions': [], 'reason': 'Lossless and concise.'\n"
+            "}}))\n",
+        )
+        with mock.patch.dict(
+            os.environ,
+            {
+                "AGY_CONVERSATION_ID": "leak-1",
+                "ANTIGRAVITY_CONVERSATION_ID": "leak-2",
+                "ANTIGRAVITY_LS_ADDRESS": "localhost:50705",
+            },
+        ):
+            v_ok = cg.verify_dream_with_peer_model(
+                root,
+                diff_text="+VP-19145",
+                hard_entities=["VP-19145"],
+                gate_result=dummy_gate,
+                dream_runner="claude",
+                peer_bin=str(fake_agy),
+            )
+        self.assertTrue(v_ok.approved)
+        self.assertEqual(v_ok.peer_family, "gemini")
+        cap = json.loads(env_capture.read_text(encoding="utf-8"))
+        self.assertIsNone(cap["agy_cid"])
+        self.assertIsNone(cap["anti_cid"])
+        self.assertIsNone(cap["anti_ls"])
+        agy_argv = cap["argv"]
+        self.assertIn("--sandbox", agy_argv)
+        self.assertIn("--disable-slash-commands", agy_argv)
+        self.assertIn("--settings", agy_argv)
+        agy_settings = json.loads(agy_argv[agy_argv.index("--settings") + 1])
+        deny_list = agy_settings.get("permissions", {}).get("deny", [])
+        self.assertTrue(any("consensus.key)" in r for r in deny_list), deny_list)
+        self.assertTrue(any(".consensus.key.lock)" in r for r in deny_list), deny_list)
+        self.assertNotEqual(Path(cap["cwd"]).resolve(), root.resolve())
+
+        # 2. Dream ran on agy -> peer verifier selects claude with strict toolless confinement flags.
+        claude_argv_capture = self.tmp / "claude-peer-argv.json"
+        fake_claude_peer = write_executable(
+            self.tmp / "fake-claude-peer",
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            f"Path({str(claude_argv_capture)!r}).write_text(json.dumps({{\n"
+            "    'argv': sys.argv[1:],\n"
+            "    'cwd': os.getcwd(),\n"
+            "}), encoding='utf-8')\n"
+            "print(json.dumps({'result': json.dumps({\n"
+            "    'verdict': 'reject', 'missing_invariants': ['VP-19145'], 'distortions': [], 'reason': 'Dropped ticket.'\n"
+            "})}))\n",
+        )
+        v_rej = cg.verify_dream_with_peer_model(
+            root,
+            diff_text="-VP-19145",
+            hard_entities=["VP-19145"],
+            gate_result=dummy_gate,
+            dream_runner="agy",
+            peer_bin=str(fake_claude_peer),
+            peer_model="haiku",
+            peer_effort="low",
+        )
+        self.assertFalse(v_rej.approved)
+        self.assertEqual(v_rej.peer_family, "claude")
+        self.assertEqual(v_rej.missing_invariants, ["VP-19145"])
+        claude_cap = json.loads(claude_argv_capture.read_text(encoding="utf-8"))
+        c_argv = claude_cap["argv"]
+        self.assertEqual(c_argv[c_argv.index("--tools") + 1], "")
+        self.assertEqual(c_argv[c_argv.index("--permission-mode") + 1], "dontAsk")
+        self.assertEqual(c_argv[c_argv.index("--setting-sources") + 1], "user")
+        self.assertIn("--disable-slash-commands", c_argv)
+        self.assertIn("--strict-mcp-config", c_argv)
+        self.assertEqual(c_argv[c_argv.index("--max-turns") + 1], "4")
+        self.assertEqual(c_argv[c_argv.index("--model") + 1], "haiku")
+        self.assertEqual(c_argv[c_argv.index("--effort") + 1], "low")
+        self.assertNotEqual(Path(claude_cap["cwd"]).resolve(), root.resolve())
+
+        # 3. Malformed JSON or contradictory approve-with-distortions fails closed.
+        bad_json_peer = write_executable(self.tmp / "bad-peer", "#!/usr/bin/env python3\nprint('not-json')\n")
+        v_bad = cg.verify_dream_with_peer_model(
+            root, diff_text="x", hard_entities=[], gate_result=dummy_gate, peer_bin=str(bad_json_peer)
+        )
+        self.assertFalse(v_bad.approved)
+
+        contra_peer = write_executable(
+            self.tmp / "contra-peer",
+            "#!/usr/bin/env python3\nimport json\n"
+            "print(json.dumps({'verdict': 'approve', 'missing_invariants': [], 'distortions': ['shifted date'], 'reason': 'ok'}))\n",
+        )
+        v_contra = cg.verify_dream_with_peer_model(
+            root, diff_text="x", hard_entities=[], gate_result=dummy_gate, peer_bin=str(contra_peer)
+        )
+        self.assertFalse(v_contra.approved)
+
+    def test_dream_engine_retry_recovers_and_exhausted_retries_fail_closed(self) -> None:
+        # 1. Retry loop recovers on attempt 2 after receiving exact failure reasons in prompt.
+        root = self._make_instance(dream_cfg={"max_retention_ratio": 0.25, "max_compress_retries": 2})
+        turn_file = self.tmp / "turns.txt"
+        prompts_file = self.tmp / "prompts.json"
+        recovering_claude = write_executable(
+            self.tmp / "recovering-claude",
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            f"tf = Path({str(turn_file)!r})\n"
+            f"pf = Path({str(prompts_file)!r})\n"
+            "n = int(tf.read_text()) + 1 if tf.exists() else 1\n"
+            "tf.write_text(str(n))\n"
+            "prompt = sys.argv[sys.argv.index('-p') + 1]\n"
+            "seen = json.loads(pf.read_text()) if pf.exists() else []\n"
+            "seen.append(prompt)\n"
+            "pf.write_text(json.dumps(seen))\n"
+            "j = Path('journal/2026-12-01-billing-cutover.md')\n"
+            "if j.exists():\n"
+            "    j.unlink()\n"
+            "if n == 1:\n"
+            "    Path('long-term-memory/rules.md').write_text(\n"
+            "        '---\\nid: rules\\ntype: ltm\\nupdated: 2026-12-01\\nsummary: Core\\n---\\n\\n# Rules\\n- VP-19145 only\\n'\n"
+            "    )\n"
+            "else:\n"
+            "    Path('long-term-memory/rules.md').write_text(\n"
+            "        '---\\nid: rules\\ntype: ltm\\nupdated: 2026-12-01\\nsummary: Core\\n---\\n\\n# Rules\\n'\n"
+            "        '- VP-19145 (PR #42, 2026-12-01): `max_retry_budget` in `RetryPolicy`, **shadow billing** ($12,500, -18.5%).\\n'\n"
+            "    )\n"
+            "    Path('archive/_index.md').write_text(\n"
+            "        '| 2026-12-01 | billing-cutover | https://docs.example.com/billing/cutover | '\n"
+            "        'git show a1b2c3d:journal/2026-12-01-billing-cutover.md |\\n'\n"
+            "    )\n"
+            "print(json.dumps({'is_error': False, 'api_error_status': None, 'result': 'ok'}))\n",
+        )
+        approving_peer = write_executable(
+            self.tmp / "approving-peer",
+            "#!/usr/bin/env python3\nimport json\n"
+            "print(json.dumps({'structured_output': {\n"
+            "    'verdict': 'approve', 'missing_invariants': [], 'distortions': [], 'reason': 'Verified lossless.'\n"
+            "}}))\n",
+        )
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = dream_engine.run_dream(
+                root,
+                claude_bin=str(recovering_claude),
+                peer_bin=str(approving_peer),
+                max_attempts=1,
+                retry_delay_sec=0,
+                skip_network_check=True,
+                notify=False,
+                as_json=True,
+            )
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertEqual(int(turn_file.read_text()), 2)
+        seen_prompts = json.loads(prompts_file.read_text())
+        self.assertIn("hard-entity recall < 100%", seen_prompts[1])
+        hb_ok = json.loads(buf.getvalue())
+        self.assertEqual(hb_ok["status"], "ok")
+        self.assertTrue(hb_ok["compression_gate"]["passed"])
+        self.assertTrue(hb_ok["peer_verdict"]["approved"])
+
+        # 2. Persistent peer rejection exhausts max_compress_retries=2, logs failure, and notifies.
+        root2 = self._make_instance(dream_cfg={"max_retention_ratio": 0.25, "max_compress_retries": 2})
+        turn_file2 = self.tmp / "turns2.txt"
+        good_writer = write_executable(
+            self.tmp / "good-writer",
+            "#!/usr/bin/env python3\n"
+            "import json\n"
+            "from pathlib import Path\n"
+            f"tf = Path({str(turn_file2)!r})\n"
+            "n = int(tf.read_text()) + 1 if tf.exists() else 1\n"
+            "tf.write_text(str(n))\n"
+            "j = Path('journal/2026-12-01-billing-cutover.md')\n"
+            "if j.exists():\n"
+            "    j.unlink()\n"
+            "Path('long-term-memory/rules.md').write_text(\n"
+            "    '---\\nid: rules\\ntype: ltm\\nupdated: 2026-12-01\\nsummary: Core\\n---\\n\\n# Rules\\n'\n"
+            "    '- VP-19145 (PR #42, 2026-12-01): `max_retry_budget` in `RetryPolicy`, **shadow billing** ($12,500, -18.5%).\\n'\n"
+            ")\n"
+            "Path('archive/_index.md').write_text(\n"
+            "    '| 2026-12-01 | billing-cutover | https://docs.example.com/billing/cutover | '\n"
+            "    'git show a1b2c3d:journal/2026-12-01-billing-cutover.md |\\n'\n"
+            ")\n"
+            "print(json.dumps({'is_error': False, 'api_error_status': None, 'result': 'ok'}))\n",
+        )
+        rejecting_peer = write_executable(
+            self.tmp / "rejecting-peer",
+            "#!/usr/bin/env python3\nimport json\n"
+            "print(json.dumps({'structured_output': {\n"
+            "    'verdict': 'reject', 'missing_invariants': [], 'distortions': ['misstated canary'], 'reason': 'Distorted fact.'\n"
+            "}}))\n",
+        )
+        with (
+            mock.patch.object(dream_engine, "_notify_failure") as mock_notify,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            rc2 = dream_engine.run_dream(
+                root2,
+                claude_bin=str(good_writer),
+                peer_bin=str(rejecting_peer),
+                max_attempts=1,
+                retry_delay_sec=0,
+                skip_network_check=True,
+                notify=True,
+            )
+        self.assertEqual(rc2, 1)
+        # Initial attempt + 2 retries = 3 turns total.
+        self.assertEqual(int(turn_file2.read_text()), 3)
+        today_log = root2 / "logs" / f"dream-{dt.date.today().isoformat()}.md"
+        self.assertTrue(today_log.is_file())
+        self.assertIn("Compression / Dual-Model Verification Failure", today_log.read_text(encoding="utf-8"))
+        self.assertIn("Distorted fact.", today_log.read_text(encoding="utf-8"))
+        hb_fail = json.loads((root2 / "logs" / ".dream-heartbeat.json").read_text(encoding="utf-8"))
+        self.assertEqual(hb_fail["status"], "failed")
+        mock_notify.assert_called_once()
+
+    def test_agy_peer_slot_serialization_and_timeout_fail_closed(self) -> None:
+        root = self._make_instance()
+        dummy_gate = cg.GateResult(True, 2000, 300, 0.15, 0.25, ["VP-19145"], [], [], [])
+        lock_path = self.tmp / "slot-test.lock"
+        event_log = self.tmp / "slot-events.log"
+        invoked_marker = self.tmp / "should-not-run.flag"
+
+        fake_agy = write_executable(
+            self.tmp / "slot-fake-agy",
+            "#!/usr/bin/env python3\n"
+            "import json\n"
+            "from pathlib import Path\n"
+            f"with open({str(event_log)!r}, 'a', encoding='utf-8') as fh:\n"
+            "    fh.write('peer_start\\n')\n"
+            "print(json.dumps({'structured_output': {\n"
+            "    'verdict': 'approve', 'missing_invariants': [], 'distortions': [], 'reason': 'ok'\n"
+            "}}))\n",
+        )
+        marker_agy = write_executable(
+            self.tmp / "marker-fake-agy",
+            "#!/usr/bin/env python3\n"
+            "import json\n"
+            "from pathlib import Path\n"
+            f"Path({str(invoked_marker)!r}).write_text('ran', encoding='utf-8')\n"
+            "print(json.dumps({'structured_output': {\n"
+            "    'verdict': 'approve', 'missing_invariants': [], 'distortions': [], 'reason': 'ok'\n"
+            "}}))\n",
+        )
+
+        pw = cg._watcher()
+        with (
+            mock.patch.dict(os.environ, {"PAF_AGY_LOCK": str(lock_path)}),
+            mock.patch.object(pw, "AGY_QUEUE_POLL_SEC", 0.05),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            acquired = threading.Event()
+
+            def hold_lock(duration: float, record: bool) -> None:
+                with open(lock_path, "a+", encoding="utf-8") as fh:
+                    fcntl.flock(fh, fcntl.LOCK_EX)
+                    try:
+                        if record:
+                            with open(event_log, "a", encoding="utf-8") as ef:
+                                ef.write("holder_start\n")
+                        acquired.set()
+                        time.sleep(duration)
+                        if record:
+                            with open(event_log, "a", encoding="utf-8") as ef:
+                                ef.write("holder_end\n")
+                    finally:
+                        fcntl.flock(fh, fcntl.LOCK_UN)
+
+            t1 = threading.Thread(target=hold_lock, args=(0.5, True))
+            t1.start()
+            self.assertTrue(acquired.wait(timeout=2.0))
+            v_wait = cg.verify_dream_with_peer_model(
+                root,
+                diff_text="+VP-19145",
+                hard_entities=["VP-19145"],
+                gate_result=dummy_gate,
+                dream_runner="claude",
+                peer_bin=str(fake_agy),
+                slot_max_wait_sec=5.0,
+            )
+            t1.join(timeout=3.0)
+            self.assertTrue(v_wait.approved, v_wait.reason)
+            self.assertEqual(
+                event_log.read_text(encoding="utf-8").splitlines(),
+                ["holder_start", "holder_end", "peer_start"],
+            )
+
+            acquired.clear()
+            t2 = threading.Thread(target=hold_lock, args=(0.8, False))
+            t2.start()
+            self.assertTrue(acquired.wait(timeout=2.0))
+            v_timeout = cg.verify_dream_with_peer_model(
+                root,
+                diff_text="+VP-19145",
+                hard_entities=["VP-19145"],
+                gate_result=dummy_gate,
+                dream_runner="claude",
+                peer_bin=str(marker_agy),
+                slot_max_wait_sec=0.2,
+            )
+            self.assertFalse(v_timeout.approved)
+            self.assertEqual(v_timeout.verdict, "reject")
+            self.assertIn("slot unavailable", v_timeout.reason)
+            self.assertIn("agy queue", v_timeout.reason)
+            self.assertFalse(invoked_marker.exists())
+            t2.join(timeout=3.0)
+
+            v_after = cg.verify_dream_with_peer_model(
+                root,
+                diff_text="+VP-19145",
+                hard_entities=["VP-19145"],
+                gate_result=dummy_gate,
+                dream_runner="claude",
+                peer_bin=str(marker_agy),
+                slot_max_wait_sec=1.0,
+            )
+            self.assertTrue(v_after.approved, v_after.reason)
+            self.assertTrue(invoked_marker.exists())
+
+            observed_waits: list[float | None] = []
+            real_slot = pw._agy_slot
+
+            @contextlib.contextmanager
+            def spy_slot(max_wait_sec: float | None = None):
+                observed_waits.append(max_wait_sec)
+                with real_slot(max_wait_sec=max_wait_sec):
+                    yield
+
+            with mock.patch.object(pw, "_agy_slot", side_effect=spy_slot):
+                v_default = cg.verify_dream_with_peer_model(
+                    root,
+                    diff_text="+VP-19145",
+                    hard_entities=["VP-19145"],
+                    gate_result=dummy_gate,
+                    dream_runner="claude",
+                    peer_bin=str(marker_agy),
+                    timeout_sec=300,
+                )
+            self.assertTrue(v_default.approved, v_default.reason)
+            self.assertEqual(observed_waits, [cg.DEFAULT_PEER_SLOT_MAX_WAIT_SEC])
+            self.assertGreaterEqual(observed_waits[0], 1400)
+
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc_bad = dream_engine.run_dream(root, dream_runner="agy", notify=False)
+        self.assertEqual(rc_bad, 1)
+        self.assertIn("conflicts with default claude runner binary", err_buf.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

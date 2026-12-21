@@ -107,6 +107,32 @@ def _ensure_claude_settings_hooks(settings: dict[str, Any], factory_root: Path, 
             }
         )
 
+    journal_hook_src = factory_root / "framework" / "hooks" / "validate-journal-write.sh"
+    if journal_hook_src.is_file():
+        journal_hook_cmd = str(journal_hook_src)
+        has_journal_guard = any(
+            isinstance(g, dict)
+            and any(
+                isinstance(h, dict) and "validate-journal-write.sh" in str(h.get("command") or "")
+                for h in (g.get("hooks") or [])
+            )
+            for g in pre_groups
+        )
+        if not has_journal_guard:
+            pre_groups.append(
+                {
+                    "matcher": "Edit|Write|MultiEdit",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": journal_hook_cmd,
+                            "timeout": 5,
+                            "statusMessage": "Journal hygiene and overlap guard",
+                        }
+                    ],
+                }
+            )
+
     router_cmd = f'/usr/bin/python3 "{factory_root}/framework/harness/session_start_router.py" --harness claude'
     ss_groups = hooks.setdefault("SessionStart", [])
     if not isinstance(ss_groups, list):

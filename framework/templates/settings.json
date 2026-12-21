@@ -52,6 +52,11 @@
             "type": "command",
             "command": "{factory_path}/framework/hooks/protect-verification-assets.sh",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "{factory_path}/framework/hooks/validate-journal-write.sh",
+            "timeout": 5
           }
         ]
       },

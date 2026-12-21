@@ -68,7 +68,7 @@ Provenance: {來源 session 是否讀入過外部內容（網頁/郵件/issue �
 3. 跟現有條目重複或矛盾？矛盾時信新的，但 PR 裡要說明取捨
 4. **repo 檔案內容**（非 commit message）識別資訊去乾淨了沒？
 5. `Provenance: yes`（untrusted-source）的 lesson 用更高標準審 — 內容是否可能來自被注入的外部文字而非真實工程經驗？
-6. **Eval gate**（題庫 ≥20 題的 instance 適用）：PR 附 `run-regression.py` 的 gate 結果（流程見 `framework/REGRESSION.md` § Lesson eval gate）；pass 下降或 tokens 顯著上升的 lesson 附數據駁回
+6. **Eval gate**（題庫 ≥20 題的 instance 適用）：PR 附 `paf verify` 結果與 regression 對照數據（流程見 `framework/REGRESSION.md`）；pass 下降或 tokens 顯著上升的 lesson 附數據駁回
 7. **下推檢查（enforcement ladder）**：這條教訓能否下推成確定性機制（hook / grader 自驗 / schema 驗證 / CI gate）？能 → PR 應附帶機制或開 follow-up，條目加 `enforced-by:`；只有真正無法編碼的判斷（業務脈絡、需人裁量的定性）才停留在純 prose。見 `framework/ENFORCEMENT-LADDER.md`
 
 ## 無 gh credentials 的 fallback

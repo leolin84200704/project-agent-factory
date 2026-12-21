@@ -8,7 +8,7 @@
 | Name | Version | Reversibility | Entrypoint | Trigger | Used By |
 |---|---|---|---|---|---|
 | `bootstrap-budget` | `1.1.0` | `reversible` | `framework/checks/bootstrap_budget.py` | paf verify lint and CI gate | paf verify, GitHub Actions CI, fleet-bloat-report |
-| `dream` | `1.0.0` | `semi-reversible` | `tools/dream/dream_engine.py` | nightly or manual instance memory consolidation via paf dream | paf dream CLI, framework/scripts/install-launchd.sh and run-dream.sh |
+| `dream` | `1.1.0` | `semi-reversible` | `tools/dream/dream_engine.py` | nightly or manual instance memory consolidation via paf dream | paf dream CLI, framework/scripts/install-launchd.sh and run-dream.sh |
 | `dune-lint` | `1.1.0` | `reversible` | `framework/checks/dune_lint.py` | paf verify pre-push and CI gate | paf verify, paf lint-code, GitHub Actions CI |
 | `factcheck` | `2.0.0` | `reversible` | `framework/scripts/factcheck.py` | paf factcheck --tier low\|standard\|high | paf factcheck, require-factcheck-receipt.sh hook |
 | `fleet-bloat-report` | `1.0.0` | `reversible` | `framework/scripts/fleet-bloat-report.py` | weekly Sunday 12:00 launchd schedule or manual CLI run | weekly fleet health launchd job, Leo maintenance reviews |
@@ -18,19 +18,16 @@
 | `memory-scoring` | `2.0.0` | `semi-reversible` | `framework/scripts/memory_scoring.py` | paf score and nightly dream Phase 4 | paf score, nightly dream pipelines, all memory-agent and code-agent instances |
 | `model-router` | `1.1.0` | `reversible` | `framework/scripts/model_router.py` | paf select-model and every paf_watcher consensus round | paf select-model, paf_watcher.py, factcheck.py |
 | `propose-lesson` | `1.0.0` | `semi-reversible` | `tools/propose-lesson/propose_lesson.py` | proposing a universal lesson from any agent instance via paf propose-lesson | paf propose-lesson CLI, paf dream consolidation runs |
-| `rule-hygiene` | `1.0.0` | `reversible` | `framework/checks/rule_hygiene.py` | pre-push and CI verification via paf verify | paf verify lint and post_merge_check, GitHub Actions CI |
+| `rule-hygiene` | `1.1.0` | `reversible` | `framework/checks/rule_hygiene.py` | pre-push and CI verification via paf verify | paf verify built-in stage, lint, and post_merge_check, GitHub Actions CI |
 | `sync` | `1.0.0` | `reversible` | `tools/sync/sync_machine.py` | syncing a machine after pulling project-agent-factory or auditing host drift via paf sync | paf sync CLI, cross-machine setup and drift checks |
 
 ## Skills (`skills/*/SKILL.md`)
 
 | Name | Version | Reversibility | Doc | Trigger | Used By |
 |---|---|---|---|---|---|
-| `debugging` | `1.0.0` | `reversible` | `skills/debugging/SKILL.md` | debugging failures, flaky tests, or production anomalies | engineering agents |
-| `general` | `1.0.0` | `reversible` | `skills/general/SKILL.md` | general engineering triage and behavior-first implementation tasks | engineering agents |
-| `git` | `1.0.0` | `semi-reversible` | `skills/git/SKILL.md` | git branching, staging, committing, or pushing changes | code-agent instances |
-| `high-trust-repo` | `1.1.0` | `semi-reversible` | `skills/high-trust-repo/SKILL.md` | creating a new product repository or slimming an existing repo to High-Trust standards | engineering agents, meta-agent onboarding |
-| `ship` | `2.0.0` | `semi-reversible` | `skills/ship/SKILL.md` | shipping a verified feature branch via paf ship --consensus | engineering agents, paf ship CLI |
+| `high-trust-repo` | `1.2.0` | `semi-reversible` | `skills/high-trust-repo/SKILL.md` | creating a new product repository or slimming an existing repo to High-Trust standards | engineering agents, meta-agent onboarding |
+| `ship` | `2.1.0` | `semi-reversible` | `skills/ship/SKILL.md` | shipping a verified feature branch via paf ship --consensus | engineering agents, paf ship CLI |
 | `ticket-attachment-to-md` | `1.0.0` | `reversible` | `skills/ticket-attachment-to-md/SKILL.md` | converting ticket PDF, spreadsheet, document, or image attachments | engineering agents, personal agents |
 | `ticket-requirements-clarify` | `1.0.0` | `reversible` | `skills/ticket-requirements-clarify/SKILL.md` | ambiguous ticket scope, unclear acceptance criteria, or user asks to clarify ticket requirements | engineering agents, work-loop Steps 2-4 |
 | `verify` | `1.1.0` | `reversible` | `skills/verify/SKILL.md` | verifying changes before opening or updating a pull request | engineering agents, ship skill |
-| `work-loop` | `2.0.0` | `semi-reversible` | `skills/work-loop/SKILL.md` | work loop {ticket_id}; 處理 ticket {ticket_id}; 執行 {ticket_id}; handling a formal engineering ticket or wave task | code-agent instances |
+| `work-loop` | `2.1.0` | `semi-reversible` | `skills/work-loop/SKILL.md` | work loop {ticket_id}; 處理 ticket {ticket_id}; handling a formal engineering ticket or wave task | code-agent instances |

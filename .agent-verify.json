@@ -15,10 +15,7 @@
     "comment_bloat_scope": "all",
     "cjk_allow_globs": [
       "framework/hooks/*.sh",
-      "framework/githooks/tests/**",
-      "framework/scripts/eval.py",
-      "framework/scripts/extract-*.py",
-      "framework/scripts/test-retrieval.py"
+      "framework/githooks/tests/**"
     ]
   },
   "bootstrap": {
@@ -42,11 +39,27 @@
     }
   },
   "rule_hygiene": {
-    "max_total_md_bytes": 278000,
+    "max_total_md_bytes": 160000,
     "forbidden_paths": [
       "framework/scripts/dream.md",
       "framework/templates/CLAUDE.instance.md",
-      "framework/RULE-ORIGINS.md"
+      "framework/RULE-ORIGINS.md",
+      "framework/TOOL-WATCHLIST.md",
+      "framework/SUBAGENTS.md",
+      "framework/templates/journal.md",
+      "skills/debugging/SKILL.md",
+      "skills/git/SKILL.md",
+      "skills/general/SKILL.md",
+      "framework/scripts/eval.py",
+      "framework/scripts/run-regression.py",
+      "framework/scripts/weekly-routine.sh",
+      "framework/scripts/agent-metrics.py",
+      "framework/scripts/extract-failures.py",
+      "framework/scripts/extract-rules.py",
+      "framework/scripts/test-retrieval.py",
+      "framework/scripts/reconcile-jira.py",
+      "framework/scripts/sweep-urgency.py",
+      "framework/scripts/README.md"
     ],
     "file_limits": {
       "framework/ENGINEERING-LESSONS.md": {
@@ -54,6 +67,39 @@
         "max_bullet_chars": 160,
         "enforced_by_max_chars": 110,
         "forbid_incident_narratives": true
+      },
+      "framework/HIGH-TRUST-REPO.md": {
+        "max_bytes": 9000
+      },
+      "framework/SELF-IMPROVEMENT.md": {
+        "max_bytes": 6500
+      },
+      "framework/FACT-CHECK.md": {
+        "max_bytes": 10000
+      },
+      "framework/WORK-LOOP.md": {
+        "max_bytes": 8500
+      },
+      "framework/MODEL-BENCHMARK.md": {
+        "max_bytes": 6500
+      },
+      "framework/WRITING-VOICE.md": {
+        "max_bytes": 4800
+      },
+      "framework/RETRIEVAL.md": {
+        "max_bytes": 7500
+      },
+      "framework/OPTIMIZATION.md": {
+        "max_bytes": 6500
+      },
+      "framework/CONSENSUS-MERGE.md": {
+        "max_bytes": 3200
+      },
+      "framework/REGRESSION.md": {
+        "max_bytes": 1800
+      },
+      "framework/githooks/README.md": {
+        "max_bytes": 2200
       },
       "profiles/engineering.md": {
         "enforced_by_max_chars": 160,
@@ -74,8 +120,10 @@
     "unit_test": [
       "python3 framework/checks/tests/test_bootstrap_budget.py",
       "python3 framework/checks/tests/test_rule_hygiene.py",
+      "python3 framework/checks/tests/test_journal_hygiene.py",
       "python3 framework/checks/tests/test_validate_manifests.py",
       "python3 tools/dream/test_dream_engine.py",
+      "python3 tools/dream/test_compression_gate.py",
       "python3 tools/propose-lesson/test_propose_lesson.py",
       "python3 tools/sync/test_sync_machine.py",
       "python3 framework/harness/tests/test_harness_router.py",
@@ -104,8 +152,10 @@
       "python3 framework/checks/validate_manifests.py --repo . --check-catalog",
       "python3 framework/checks/tests/test_bootstrap_budget.py",
       "python3 framework/checks/tests/test_rule_hygiene.py",
+      "python3 framework/checks/tests/test_journal_hygiene.py",
       "python3 framework/checks/tests/test_validate_manifests.py",
       "python3 tools/dream/test_dream_engine.py",
+      "python3 tools/dream/test_compression_gate.py",
       "python3 tools/propose-lesson/test_propose_lesson.py",
       "python3 tools/sync/test_sync_machine.py",
       "python3 framework/harness/tests/test_harness_router.py",

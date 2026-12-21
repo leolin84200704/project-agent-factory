@@ -45,7 +45,7 @@ fi
 if [ -d "$repo_root/long-term-memory" ] && [ -d "$repo_root/storage/short_term_memory" ]; then
   count_entries() { grep -cE '^### \*\*\[\[' 2>/dev/null || true; }
   count_links() {
-    awk '/^links:/{f=1;next} /^[a-z_]+:/{f=0} f&&/^- /{n++} END{print n+0}' 2>/dev/null || true
+    awk 'NR==1&&/^---$/{fm=1;next} fm&&/^---$/{exit} fm&&/^links:/{f=1;next} fm&&/^[a-z_]+:/{f=0} fm&&f&&/^- /{n++} END{print n+0}' 2>/dev/null || true
   }
   entry_ids() { grep -oE '^### \*\*\[\[[^]]*\]\]' 2>/dev/null | sed 's/^### \*\*\[\[//;s/\]\]$//' | sort -u || true; }
 

@@ -1,4 +1,5 @@
 __pycache__/
+.git-worktrees/
 
 # Generated output: weekly fleet report, launchd stdout/stderr.
 # install-fleet-report.sh writes here, so leaving this tracked makes every later

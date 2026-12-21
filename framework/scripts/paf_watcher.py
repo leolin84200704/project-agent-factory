@@ -1994,6 +1994,7 @@ class GitHubBus:
         self,
         pr_number: int,
         *,
+        author_family: str | None = None,
         require_hmac: bool = False,
         allow_same_family_fallback: bool = False,
         key_file: Path | None = None,
@@ -2010,6 +2011,7 @@ class GitHubBus:
             rc, status_tag = paf_mod.merge_pr_in_process(
                 repo=self.repo_path,
                 pr_number=pr_number,
+                author_family=author_family,
                 key_file=eff_key,
                 require_hmac=require_hmac,
                 allow_same_family_fallback=bool(allow_same_family_fallback),
@@ -2040,6 +2042,8 @@ class GitHubBus:
             "--max-wait-ci",
             str(max_wait_ci),
         ]
+        if author_family:
+            cmd.extend(["--author-family", str(author_family)])
         if require_hmac:
             cmd.append("--require-hmac")
         if allow_same_family_fallback:
@@ -2173,6 +2177,7 @@ class InMemoryGitHubBus:
         self,
         pr_number: int,
         *,
+        author_family: str | None = None,
         require_hmac: bool = False,
         allow_same_family_fallback: bool = False,
         key_file: Path | None = None,
@@ -2201,6 +2206,8 @@ class InMemoryGitHubBus:
             str(tmp_fix),
             "--dry-run",
         ]
+        if author_family:
+            cmd.extend(["--author-family", str(author_family)])
         if require_hmac:
             cmd.append("--require-hmac")
         if allow_same_family_fallback:
@@ -3250,6 +3257,7 @@ def run_consensus_dialogue(
             # then run post-merge check and (if deploy configured) deploy + post-deploy check.
             merged_ok, merge_reason = active_bus.merge_pr(
                 pr_number,
+                author_family=eff_author_fam,
                 require_hmac=require_hmac,
                 allow_same_family_fallback=allow_fb,
                 key_file=resolved_key,
@@ -3454,6 +3462,7 @@ def watch_repo_once(
                         continue
                     ok, m_reason = active_bus.merge_pr(
                         pr_num,
+                        author_family=author_family or None,
                         require_hmac=require_hmac,
                         allow_same_family_fallback=allow_fb,
                         key_file=resolved_key,
@@ -3802,6 +3811,7 @@ def watch_repo_once(
                 ):
                     ok, m_reason = active_bus.merge_pr(
                         pr_num,
+                        author_family=author_family or None,
                         require_hmac=require_hmac,
                         allow_same_family_fallback=allow_fb,
                         key_file=resolved_key,

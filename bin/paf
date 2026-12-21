@@ -8,6 +8,7 @@ import contextlib
 import datetime as dt
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -29,6 +30,7 @@ DREAM_ENGINE_PATH = FACTORY_ROOT / "tools" / "dream" / "dream_engine.py"
 PROPOSE_LESSON_PATH = FACTORY_ROOT / "tools" / "propose-lesson" / "propose_lesson.py"
 SYNC_MACHINE_PATH = FACTORY_ROOT / "tools" / "sync" / "sync_machine.py"
 DUNE_LINT_PATH = FACTORY_ROOT / "framework" / "checks" / "dune_lint.py"
+RULE_HYGIENE_PATH = FACTORY_ROOT / "framework" / "checks" / "rule_hygiene.py"
 GIT_BIN = "/usr/bin/git" if os.path.isfile("/usr/bin/git") else "git"
 RESTRICTED_PRIVATE_REPO = "mind" + "-" + "state"
 GIT_LOCAL_ENV_VARS = (
@@ -483,6 +485,28 @@ def execute_verify(
                     "command": "paf lint-code (tracked files only)",
                     "exit_code": 1 if findings else 0,
                     "passed": len(findings) == 0,
+                    "duration_sec": dur,
+                    "output_tail": out,
+                }
+            )
+        if "rule_hygiene" in cfg:
+            t0 = time.monotonic()
+            rh = _load_module("rule_hygiene", RULE_HYGIENE_PATH)
+            rh_buf = io.StringIO()
+            with contextlib.redirect_stdout(rh_buf):
+                rh_ok, rh_problems = rh.check_rule_hygiene(repo)
+            dur = round(time.monotonic() - t0, 2)
+            out = (
+                "\n".join(f"[rule_hygiene] {p}" for p in rh_problems[:25])
+                if not rh_ok
+                else (rh_buf.getvalue().strip() or "rule_hygiene: OK")
+            )
+            steps.append(
+                {
+                    "stage": "rule_hygiene",
+                    "command": "rule_hygiene.check_rule_hygiene",
+                    "exit_code": 0 if rh_ok else 1,
+                    "passed": bool(rh_ok),
                     "duration_sec": dur,
                     "output_tail": out,
                 }
@@ -1770,6 +1794,7 @@ def merge_pr_in_process(
     *,
     repo: Path,
     pr_number: int,
+    author_family: str | None = None,
     key_file: Path | None = None,
     require_hmac: bool = False,
     allow_same_family_fallback: bool = False,
@@ -1807,7 +1832,7 @@ def merge_pr_in_process(
 
     verdict = evaluate_pr_consensus(
         pr_data,
-        author_family_override=None,
+        author_family_override=author_family,
         max_rounds=max_rounds,
         hmac_secret=hmac_secret,
         require_hmac=eff_req_hmac,

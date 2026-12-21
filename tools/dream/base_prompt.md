@@ -9,6 +9,8 @@ Work exclusively inside the current working directory (`{{AGENT_ROOT}}`). Do not
 - Tier directories: `{{TIER_DIRS}}`
 - Never-forget categories: `{{NEVER_FORGET}}`
 - Max incremental working set: `{{MAX_WORKING_SET}}`
+- Active retention ceiling: `{{MAX_RETENTION_PCT}}` of distilled journal bytes (target 15%-25%)
+- Distillation candidates: `{{DISTILLATION_CANDIDATES}}`
 - Phase 0 ground-truth reconcile outcome:
   {{PHASE0_SUMMARY}}
 
@@ -29,7 +31,7 @@ Classify each working-set file into one signal type: `completed`, `lasting_insig
 
 ## Phase 3: Delta-Only Consolidation
 Apply first-principles distillation (`{{FACTORY_ROOT}}/framework/FIRST-PRINCIPLES.md`):
-1. **Distill journals (`distilled: false`)**: extract generalizable insights as three parts (broken invariant, why existing checks missed it, mechanism that catches it) into the appropriate LTM file, then flip `distilled: true`. Never rewrite entire LTM files from scratch (delta edits only).
+1. **Distill journals (`distilled: false`)**: extract generalizable insights as three parts (broken invariant, why existing checks missed it, mechanism that catches it) into the appropriate LTM file, then flip `distilled: true`. Never rewrite entire LTM files from scratch (delta edits only). Keep net active growth within 15%-25% (ceiling `{{MAX_RETENTION_PCT}}`) of distilled journal bytes while preserving 100% of hard entities (ticket IDs, PR refs, ISO dates, currency/percentage metrics, URLs, and `## Decisions` identifiers) in active STM/LTM or in an `archive/_index.md` git-pointer entry.
 2. **Universal lessons via `paf propose-lesson`**: if an insight holds across any employer or project, NEVER edit factory repositories directly or commit to `main`. Instead invoke:
    `python3 "{{PAF_BIN}}" propose-lesson --kind <runtime-rule|scaffold-pattern> --instance {{INSTANCE}} --slug <kebab-slug> --source "<dated artifact>" --provenance-untrusted <yes|no> --body-file <path>`
    - Use `--kind runtime-rule` for engineering discipline / runtime operational rules (`project-agent-factory`).
@@ -39,10 +41,10 @@ Apply first-principles distillation (`{{FACTORY_ROOT}}/framework/FIRST-PRINCIPLE
    - Extract `lasting_insight` STM lessons into LTM without duplicating existing entries.
    - Before deleting an `overlap` duplicate, verify the merged file preserves every decision both originals supported.
    - Resolve contradictions against L4 ground truth when verifiable; otherwise record which file was newer and note unverified status.
-   - When a fact expires or is replaced, preserve history using bi-temporal frontmatter (`valid_until: YYYY-MM-DD` or `superseded_by: <file-or-id>`) instead of silently overwriting past records (`{{FACTORY_ROOT}}/framework/RETRIEVAL.md`).
+   - Preserve history using bi-temporal frontmatter (`valid_from: YYYY-MM-DD` for future-effective facts, `valid_until: YYYY-MM-DD` with `valid_until >= valid_from` on expiry, or `superseded_by: <file-or-id>`) instead of silently overwriting past records (`{{FACTORY_ROOT}}/framework/RETRIEVAL.md`).
 4. **Promote & Cross-review**: promote patterns appearing in 3+ STM files to LTM; run a cross-item review whenever 5+ STM items completed since the previous cross-review.
 5. **Archive & Conservative Forget**:
-   - Archive completed/done STM files older than 30 days with `score < 0.1` and distilled journals older than 30 days, unless still referenced by an active STM item or LTM rule.
+   - Archive completed/done STM files older than 30 days with `score < 0.1` and distilled journals older than 30 days, unless still referenced by an active STM item or LTM rule. Record archived journals as git-pointer rows (`git show <sha>:journal/<file>`) in `archive/_index.md` with any secondary invariants needed for L2 recall.
    - Never auto-forget any file whose category is listed in `{{NEVER_FORGET}}` or any file still cited as provenance.
 6. **Hot-lessons sync**: if this instance's `CLAUDE.md` has a `<!-- hot-lessons:begin/end -->` block, note any stale entries or entries that now carry `enforced-by:` as demotion candidates in the dream log.
 

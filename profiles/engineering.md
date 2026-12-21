@@ -22,6 +22,7 @@
 ## 工程原則與查證
 - **先與世界同步（每 session 一次）**：動工前對目標 repo 執行 `git fetch origin {branch}` 與 `git status -sb`，確認未落後再直接讀本地檔；只在落後或中途有新 push 時重 fetch。
 - **最小安全改動**：先讀現狀、建 branch、確認範圍再動手；不覆寫未請求區域、不做不可逆操作。
+- **預設多 Agent 平行執行**：只要子任務之間沒有前後相依關係，預設同時派發平行 subagent 或獨立 git worktree 分工執行，只有存在真正前後依賴的步驟才依序串行。
 - **事實查核（`FACT-CHECK.md`）**：對外與 DB 寫入必具查詢收據並標明已驗證／推論／未查；一般用 `--tier standard`，DB／批次用 `--tier high`（enforced-by: `require-factcheck-receipt.sh`）。
 - **第一性原理（`framework/FIRST-PRINCIPLES.md`）**：分析根因、寫驗收計畫、切換服務或跑 dream 瘦身時，先寫下讀者與下游必須成立的不變條件，於讀者層附對照組與完整集合驗證。
 - **單一寫入歸屬與即時回饋**：領域事實只寫進負責該領域 agent 的 `logs/inbox.jsonl`（時間區塊走 `time-coach`，歸屬不明標 `owner: unclear` 寫進 `general-personal-agent/logs/inbox.jsonl`）；收到 Leo 糾正或新常態要求時，先追加至 `general-personal-agent/logs/feedback-signals.md` 再簡答「好，記下了。」。
