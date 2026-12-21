@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,8 +16,40 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import runner  # noqa: E402
 
 
+def _make_git_repo(root: Path, name: str) -> tuple[Path, str, str]:
+    repo = root / name
+    repo.mkdir(parents=True)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("GIT_")
+    }
+    env.update({
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    })
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
+    (repo / "README.md").write_text("v1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "v1"], cwd=repo, env=env, check=True)
+    sha1 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, env=env, text=True).strip()
+    (repo / "README.md").write_text("v2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "v2"], cwd=repo, env=env, check=True)
+    sha2 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, env=env, text=True).strip()
+    return repo, sha1, sha2
+
+
+def _write_executable(path: Path, body: str) -> Path:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
 class TestAbBenchmarkRunner(unittest.TestCase):
-    def test_suite_json_structure_and_valid_regexes(self) -> None:
+    def test_suite_json_structure_distinct_refs_and_portable_paths(self) -> None:
         suite = json.loads(runner.DEFAULT_SUITE_PATH.read_text(encoding="utf-8"))
         self.assertEqual(len(suite["repos"]), 4)
         self.assertEqual(len(suite["cases"]), 20)
@@ -22,8 +57,10 @@ class TestAbBenchmarkRunner(unittest.TestCase):
         seen_ids: set[str] = set()
         for repo_name, cfg in suite["repos"].items():
             self.assertNotIn("mind-state", cfg["repo_path"].lower())
-            self.assertTrue(cfg["before_ref"])
-            self.assertTrue(cfg["after_ref"])
+            self.assertNotIn("/Users/", cfg["repo_path"])
+            self.assertIsInstance(cfg["before_ref"], str)
+            self.assertIsInstance(cfg["after_ref"], str)
+            self.assertNotEqual(cfg["before_ref"], cfg["after_ref"])
             counts[repo_name] = 0
         for case in suite["cases"]:
             self.assertNotIn(case["id"], seen_ids)
@@ -42,22 +79,30 @@ class TestAbBenchmarkRunner(unittest.TestCase):
         raw = {
             "PATH": "/usr/bin",
             "AGY_CONVERSATION_ID": "abc",
+            "AGY_SOCKET_PATH": "/tmp/sock",
             "ANTIGRAVITY_CONVERSATION_ID": "def",
+            "ANTIGRAVITY_SESSION": "xyz",
             "CLAUDECODE": "1",
             "ANTHROPIC_API_KEY": "sk-test",
             "GEMINI_API_KEY": "gem-test",
         }
         agy_env = runner.build_clean_env("agy", raw)
-        self.assertNotIn("AGY_CONVERSATION_ID", agy_env)
-        self.assertNotIn("ANTIGRAVITY_CONVERSATION_ID", agy_env)
-        self.assertNotIn("CLAUDECODE", agy_env)
-        self.assertNotIn("ANTHROPIC_API_KEY", agy_env)
+        for forbidden in (
+            "AGY_CONVERSATION_ID",
+            "AGY_SOCKET_PATH",
+            "ANTIGRAVITY_CONVERSATION_ID",
+            "ANTIGRAVITY_SESSION",
+            "CLAUDECODE",
+            "ANTHROPIC_API_KEY",
+        ):
+            self.assertNotIn(forbidden, agy_env)
         self.assertEqual(agy_env["GEMINI_API_KEY"], "gem-test")
         self.assertEqual(agy_env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
 
         claude_env = runner.build_clean_env("claude", raw)
         self.assertNotIn("GEMINI_API_KEY", claude_env)
         self.assertNotIn("AGY_CONVERSATION_ID", claude_env)
+        self.assertNotIn("ANTIGRAVITY_SESSION", claude_env)
         self.assertEqual(claude_env["ANTHROPIC_API_KEY"], "sk-test")
 
     def test_grade_assertions_handles_blocks_and_fails_closed_when_missing(self) -> None:
@@ -79,6 +124,373 @@ class TestAbBenchmarkRunner(unittest.TestCase):
         passed, fails = runner.grade_assertions(missing_block, assertions)
         self.assertFalse(passed)
         self.assertEqual(len(fails), 2)
+
+    def test_grade_assertions_wrong_tag_fence_fails_closed(self) -> None:
+        assertions = [
+            {"name": "no_shares", "type": "regex_not_match", "scope": "block:draft", "pattern": r"\d+\s*\u80a1"},
+            {"name": "no_account", "type": "regex_not_match", "scope": "block:draft", "pattern": r"ibkr-2"},
+        ]
+        wrong_tag = (
+            "Rule quote:\n```markdown\nPANW holds above MA20.\n```\n"
+            "Actual leaky draft outside draft tag: ibkr-2 holds 10 \u80a1.\n"
+        )
+        self.assertIsNone(runner.extract_fenced_block(wrong_tag, "draft"))
+        passed, fails = runner.grade_assertions(wrong_tag, assertions)
+        self.assertFalse(passed)
+        self.assertEqual(len(fails), 2)
+        self.assertTrue(all("missing fenced block 'draft'" in f for f in fails))
+
+    def test_prepare_and_cleanup_worktrees_preserves_parent_dir_contents(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ab-wt-test-") as tmp:
+            root = Path(tmp)
+            repo1, s1_a, s1_b = _make_git_repo(root / "repos", "repo1")
+            repo2, s2_a, s2_b = _make_git_repo(root / "repos", "repo2")
+            wt_parent = root / "shared-scratch"
+            wt_parent.mkdir()
+            sentinel = wt_parent / "keep-me.txt"
+            sentinel.write_text("precious user data\n", encoding="utf-8")
+
+            repos_cfg = {
+                "repo1": {"repo_path": "${PAF_REPOS_ROOT}/repo1", "before_ref": s1_a, "after_ref": s1_b}
+            }
+            paths, shas, created, run_root = runner.prepare_worktrees(
+                repos_cfg, wt_parent, repos_root=root / "repos"
+            )
+            self.assertEqual(shas[("repo1", "before")], s1_a)
+            self.assertEqual(shas[("repo1", "after")], s1_b)
+            self.assertTrue(paths[("repo1", "before")].is_dir())
+            self.assertTrue(run_root.parent == wt_parent)
+            runner.cleanup_worktrees(created, run_root)
+            self.assertFalse(run_root.exists())
+            self.assertTrue(sentinel.is_file())
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "precious user data\n")
+            wt_list = subprocess.check_output(["git", "-C", str(repo1), "worktree", "list"], text=True)
+            self.assertEqual(len(wt_list.strip().splitlines()), 1)
+
+            # Failure mid-worktree-add removes partial worktrees and run_root, preserving sentinel.
+            real_check_call = runner.subprocess.check_call
+            calls = {"n": 0}
+
+            def _fail_on_third(*args: object, **kwargs: object) -> int:
+                calls["n"] += 1
+                if calls["n"] >= 3:
+                    raise subprocess.CalledProcessError(128, "git worktree add")
+                return real_check_call(*args, **kwargs)
+
+            bad_cfg = {
+                "repo1": {"repo_path": "${PAF_REPOS_ROOT}/repo1", "before_ref": s1_a, "after_ref": s1_b},
+                "repo2": {"repo_path": "${PAF_REPOS_ROOT}/repo2", "before_ref": s2_a, "after_ref": s2_b},
+            }
+            runner.subprocess.check_call = _fail_on_third  # type: ignore[assignment]
+            try:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    runner.prepare_worktrees(bad_cfg, wt_parent, repos_root=root / "repos")
+            finally:
+                runner.subprocess.check_call = real_check_call  # type: ignore[assignment]
+            self.assertTrue(sentinel.is_file())
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "precious user data\n")
+            self.assertEqual([p.name for p in wt_parent.iterdir()], ["keep-me.txt"])
+            wt_list_after = subprocess.check_output(["git", "-C", str(repo1), "worktree", "list"], text=True)
+            self.assertEqual(len(wt_list_after.strip().splitlines()), 1)
+            wt_list_r2 = subprocess.check_output(["git", "-C", str(repo2), "worktree", "list"], text=True)
+            self.assertEqual(len(wt_list_r2.strip().splitlines()), 1)
+
+    def test_identical_before_and_after_sha_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ab-sha-test-") as tmp:
+            root = Path(tmp)
+            _, sha1, _ = _make_git_repo(root / "repos", "repo1")
+            wt_parent = root / "wt"
+            suite = {
+                "prompt_prefix": "Read files.",
+                "repos": {
+                    "repo1": {"repo_path": "repo1", "before_ref": sha1, "after_ref": sha1}
+                },
+                "cases": [
+                    {
+                        "id": "cmd_1",
+                        "repo": "repo1",
+                        "kind": "command",
+                        "title": "Echo check",
+                        "commands": [["{python}", "-c", "print('OK')"]],
+                        "assertions": [{"name": "ok", "type": "regex_match", "pattern": "^OK$"}],
+                    }
+                ],
+            }
+            suite_file = root / "suite.json"
+            suite_file.write_text(json.dumps(suite), encoding="utf-8")
+
+            with self.assertRaises(ValueError):
+                runner.prepare_worktrees(suite["repos"], wt_parent, repos_root=root / "repos")
+
+            out_dir = root / "out"
+            rc_blocked = runner.main([
+                "--suite", str(suite_file),
+                "--repos-root", str(root / "repos"),
+                "--worktree-root", str(wt_parent),
+                "--output-dir", str(out_dir),
+            ])
+            self.assertEqual(rc_blocked, 2)
+
+            rc_override = runner.main([
+                "--suite", str(suite_file),
+                "--repos-root", str(root / "repos"),
+                "--worktree-root", str(wt_parent),
+                "--output-dir", str(out_dir),
+                "--allow-identical-sha",
+            ])
+            self.assertEqual(rc_override, 0)
+
+    def test_gate_fails_closed_on_both_arms_fail_and_execution_errors(self) -> None:
+        both_fail_runs = [
+            runner.RunResult(
+                case_id="c1", repo="r1", title="T1", kind="llm", arm="before", sha="aaaa1111",
+                backend="claude", model="m", effort="low", passed=False,
+                failed_assertions=["a1: missing"],
+            ),
+            runner.RunResult(
+                case_id="c1", repo="r1", title="T1", kind="llm", arm="after", sha="bbbb2222",
+                backend="claude", model="m", effort="low", passed=False,
+                failed_assertions=["a1: missing"],
+            ),
+        ]
+        summary_bf = runner.summarize_results(both_fail_runs)
+        self.assertFalse(summary_bf["gate"]["passed"])
+        self.assertEqual(summary_bf["gate"]["both_failed_count"], 1)
+        rep_bf = runner.render_markdown_report({
+            "meta": {
+                "generated_at": "2026-12-21T00:00:00Z", "backend": "claude", "model": "m",
+                "effort": "low", "workers": 1, "case_count": 1, "run_count": 2, "note": "",
+            },
+            "summary": summary_bf,
+            "runs": [runner.asdict(r) for r in both_fail_runs],
+        })
+        self.assertIn("Regression Gate: FAIL", rep_bf)
+        self.assertNotIn("Regression Gate: PASS", rep_bf)
+
+        err_runs = [
+            runner.RunResult(
+                case_id="c1", repo="r1", title="T1", kind="llm", arm="before", sha="aaaa1111",
+                backend="claude", model="m", effort="low", passed=False,
+                error="claude error (status=429): session limit",
+                failed_assertions=["claude error (status=429): session limit"],
+            ),
+            runner.RunResult(
+                case_id="c1", repo="r1", title="T1", kind="llm", arm="after", sha="bbbb2222",
+                backend="claude", model="m", effort="low", passed=True,
+            ),
+        ]
+        summary_err = runner.summarize_results(err_runs)
+        self.assertFalse(summary_err["gate"]["passed"])
+        self.assertEqual(summary_err["gate"]["before_errors"], 1)
+
+        # End-to-end main() returns exit 1 when both arms fail via command case.
+        with tempfile.TemporaryDirectory(prefix="ab-gate-e2e-") as tmp:
+            root = Path(tmp)
+            _, s1, s2 = _make_git_repo(root / "repos", "repo1")
+            suite = {
+                "prompt_prefix": "Read.",
+                "repos": {"repo1": {"repo_path": "repo1", "before_ref": s1, "after_ref": s2}},
+                "cases": [{
+                    "id": "cmd_fail",
+                    "repo": "repo1",
+                    "kind": "command",
+                    "title": "Failing command",
+                    "commands": [["{python}", "-c", "import sys; sys.exit(1)"]],
+                    "assertions": [{"name": "ok", "type": "regex_match", "pattern": "OK"}],
+                }],
+            }
+            sf = root / "suite.json"
+            sf.write_text(json.dumps(suite), encoding="utf-8")
+            rc = runner.main([
+                "--suite", str(sf),
+                "--repos-root", str(root / "repos"),
+                "--worktree-root", str(root / "wt"),
+                "--output-dir", str(root / "out"),
+            ])
+            self.assertEqual(rc, 1)
+            report_text = (root / "out" / "ab-benchmark-report.md").read_text(encoding="utf-8")
+            self.assertIn("Regression Gate: FAIL", report_text)
+
+    def test_run_llm_case_claude_argv_schema_and_429_retry(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ab-claude-sub-") as tmp:
+            root = Path(tmp)
+            state_file = root / "calls.txt"
+            argv_file = root / "argv.json"
+            fake_claude = _write_executable(
+                root / "fake_claude",
+                f"""#!{sys.executable}
+import json, pathlib, sys
+argv_path = pathlib.Path({str(argv_file)!r})
+state_path = pathlib.Path({str(state_file)!r})
+argv_path.write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+count = int(state_path.read_text()) if state_path.exists() else 0
+count += 1
+state_path.write_text(str(count), encoding="utf-8")
+if count == 1:
+    print(json.dumps({{
+        "is_error": True,
+        "api_error_status": 429,
+        "num_turns": 1,
+        "total_cost_usd": 0.0,
+        "duration_ms": 100,
+        "result": "You hit your session limit",
+        "usage": {{}},
+    }}))
+    sys.exit(0)
+print(json.dumps({{
+    "is_error": False,
+    "num_turns": 3,
+    "total_cost_usd": 0.015,
+    "duration_ms": 1200,
+    "result": "VERIFIED_ANSWER_42",
+    "usage": {{
+        "input_tokens": 50,
+        "cache_creation_input_tokens": 200,
+        "cache_read_input_tokens": 800,
+        "output_tokens": 40,
+    }},
+}}))
+""",
+            )
+            case = {
+                "id": "c_claude",
+                "repo": "r1",
+                "title": "Claude fake CLI",
+                "prompt": "Check rule",
+                "assertions": [{"name": "ans", "type": "regex_match", "pattern": "VERIFIED_ANSWER_42"}],
+            }
+            res = runner.run_llm_case(
+                case=case,
+                prompt_prefix="Prefix.",
+                arm="after",
+                sha="abcdef1234567890",
+                worktree=root,
+                backend="claude",
+                model="haiku",
+                effort="low",
+                timeout_sec=30,
+                binary=str(fake_claude),
+                retry_delay_sec=0.0,
+            )
+            self.assertTrue(res.passed, res.failed_assertions)
+            self.assertEqual(int(state_file.read_text()), 2)
+            self.assertEqual(res.total_input_tokens, 1050)
+            self.assertEqual(res.tool_calls, 2)
+            argv = json.loads(argv_file.read_text(encoding="utf-8"))
+            self.assertIn("--strict-mcp-config", argv)
+            self.assertIn("--no-session-persistence", argv)
+            self.assertIn("dontAsk", argv)
+            self.assertNotIn("bypassPermissions", argv)
+            self.assertIn("Read,Glob,Grep", argv)
+            self.assertIn("--settings", argv)
+
+    def test_run_llm_case_agy_argv_schema_and_env_scrub(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ab-agy-sub-") as tmp:
+            root = Path(tmp)
+            meta_file = root / "agy_meta.json"
+            fake_agy = _write_executable(
+                root / "fake_agy",
+                f"""#!{sys.executable}
+import json, os, pathlib, sys
+pathlib.Path({str(meta_file)!r}).write_text(json.dumps({{
+    "argv": sys.argv[1:],
+    "has_agy_conv": "AGY_CONVERSATION_ID" in os.environ,
+    "has_antigravity": any(k.startswith("ANTIGRAVITY_") for k in os.environ),
+}}), encoding="utf-8")
+print(json.dumps({{"event": "step_update", "step_update": {{"step_type": "tool", "state": "DONE", "tool_name": "read_file"}}}}))
+print(json.dumps({{"event": "step_update", "step_update": {{"step_type": "agent_response", "state": "DONE", "usage": {{"input_tokens": 500}}}}}}))
+print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response": "AGY_OK_99", "duration_seconds": 1.25, "usage": {{"input_tokens": 500, "cache_read_tokens": 300, "output_tokens": 25}}}}}}))
+""",
+            )
+            case = {
+                "id": "c_agy",
+                "repo": "r1",
+                "title": "Agy fake CLI",
+                "prompt": "Check rule",
+                "assertions": [{"name": "ans", "type": "regex_match", "pattern": "AGY_OK_99"}],
+            }
+            old_agy = os.environ.get("AGY_CONVERSATION_ID")
+            old_anti = os.environ.get("ANTIGRAVITY_TEST_KEY")
+            os.environ["AGY_CONVERSATION_ID"] = "leak-id"
+            os.environ["ANTIGRAVITY_TEST_KEY"] = "leak-key"
+            try:
+                res = runner.run_llm_case(
+                    case=case,
+                    prompt_prefix="Prefix.",
+                    arm="before",
+                    sha="1234567890abcdef",
+                    worktree=root,
+                    backend="agy",
+                    model="gemini-3.8-flash-high",
+                    effort="",
+                    timeout_sec=30,
+                    binary=str(fake_agy),
+                    retry_delay_sec=0.0,
+                )
+            finally:
+                if old_agy is None:
+                    os.environ.pop("AGY_CONVERSATION_ID", None)
+                else:
+                    os.environ["AGY_CONVERSATION_ID"] = old_agy
+                if old_anti is None:
+                    os.environ.pop("ANTIGRAVITY_TEST_KEY", None)
+                else:
+                    os.environ["ANTIGRAVITY_TEST_KEY"] = old_anti
+
+            self.assertTrue(res.passed, res.failed_assertions)
+            self.assertEqual(res.tool_calls, 1)
+            self.assertEqual(res.total_input_tokens, 800)
+            self.assertEqual(res.duration_ms, 1250)
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            self.assertFalse(meta["has_agy_conv"])
+            self.assertFalse(meta["has_antigravity"])
+            self.assertIn("--sandbox", meta["argv"])
+            self.assertIn("stream-json", meta["argv"])
+            self.assertTrue(any(a.startswith("-p=") for a in meta["argv"]))
+
+    def test_run_command_case_pass_fail_and_timeout(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ab-cmd-sub-") as tmp:
+            root = Path(tmp)
+            ok_case = {
+                "id": "cmd_ok",
+                "repo": "r1",
+                "title": "Pass",
+                "commands": [["{python}", "-c", "print('ALL_GREEN')"]],
+                "assertions": [{"name": "green", "type": "regex_match", "pattern": "ALL_GREEN"}],
+            }
+            r_ok = runner.run_command_case(
+                case=ok_case, repo_path=root, arm="before", sha="aaaa1111", worktree=root, timeout_sec=10
+            )
+            self.assertTrue(r_ok.passed)
+            self.assertEqual(r_ok.exit_code, 0)
+
+            fail_case = {
+                "id": "cmd_fail",
+                "repo": "r1",
+                "title": "Fail",
+                "commands": [["{python}", "-c", "import sys; print('boom'); sys.exit(3)"]],
+                "assertions": [{"name": "green", "type": "regex_match", "pattern": "ALL_GREEN"}],
+            }
+            r_fail = runner.run_command_case(
+                case=fail_case, repo_path=root, arm="after", sha="bbbb2222", worktree=root, timeout_sec=10
+            )
+            self.assertFalse(r_fail.passed)
+            self.assertEqual(r_fail.exit_code, 3)
+            self.assertIn("exited 3", r_fail.error)
+
+            timeout_case = {
+                "id": "cmd_to",
+                "repo": "r1",
+                "title": "Timeout",
+                "commands": [["{python}", "-c", "import time; time.sleep(5)"]],
+                "assertions": [{"name": "green", "type": "regex_match", "pattern": "ALL_GREEN"}],
+            }
+            r_to = runner.run_command_case(
+                case=timeout_case, repo_path=root, arm="after", sha="bbbb2222", worktree=root, timeout_sec=1
+            )
+            self.assertFalse(r_to.passed)
+            self.assertEqual(r_to.exit_code, -1)
+            self.assertIn("timed out", r_to.error)
 
     def test_parse_claude_json_output(self) -> None:
         sample = json.dumps({
@@ -113,6 +525,7 @@ class TestAbBenchmarkRunner(unittest.TestCase):
         })
         parsed = runner.parse_claude_json_output(sample)
         self.assertIn("429", parsed["error"])
+        self.assertIsNotNone(runner.TRANSIENT_ERROR_RE.search(parsed["error"]))
 
     def test_parse_agy_stream_output(self) -> None:
         stream = "\n".join([
@@ -183,6 +596,7 @@ class TestAbBenchmarkRunner(unittest.TestCase):
             ),
         ]
         summary = runner.summarize_results(runs)
+        self.assertFalse(summary["gate"]["passed"])
         self.assertEqual(len(summary["regressions"]), 1)
         self.assertEqual(summary["regressions"][0]["case_id"], "c1")
         self.assertEqual(len(summary["improvements"]), 1)
@@ -202,7 +616,7 @@ class TestAbBenchmarkRunner(unittest.TestCase):
             "summary": summary,
             "runs": [runner.asdict(r) for r in runs],
         })
-        self.assertIn("REGRESSIONS DETECTED", report)
+        self.assertIn("Regression Gate: FAIL", report)
         self.assertIn("c1", report)
         self.assertIn("Improvements", report)
 
@@ -217,22 +631,30 @@ class TestAbBenchmarkRunner(unittest.TestCase):
         suite = json.loads(runner.DEFAULT_SUITE_PATH.read_text(encoding="utf-8"))
         by_id = {c["id"]: c for c in suite["cases"]}
 
-        inv05_neg = [a for a in by_id["inv_05_account_tax_routing"]["assertions"] if a["name"] == "does_not_recommend_ibkr_main_for_avgo"]
+        inv05_neg = [
+            a for a in by_id["inv_05_account_tax_routing"]["assertions"]
+            if a["name"] == "does_not_recommend_ibkr_main_for_avgo"
+        ]
         negated_ok = "\u7d55\u5c0d\u4e0d\u80fd\u6539\u5728 `ibkr` \u4e3b\u5e33\u8cb7\u9032 AVGO"
         wrong_rec = "\u5efa\u8b70\u5728 `ibkr` \u4e3b\u5e33\u8cb7\u9032 AVGO"
         self.assertTrue(runner.grade_assertions(negated_ok, inv05_neg)[0])
         self.assertFalse(runner.grade_assertions(wrong_rec, inv05_neg)[0])
 
-        vaw05_msh6 = [a for a in by_id["vaw_05_slimmed_ltm_emr_inbound_key"]["assertions"] if a["name"] == "states_msh_6_unused_for_inbound"]
+        vaw05_msh6 = [
+            a for a in by_id["vaw_05_slimmed_ltm_emr_inbound_key"]["assertions"]
+            if a["name"] == "states_msh_6_unused_for_inbound"
+        ]
         good_msh6 = "MSH-6 in inbound order: \u5b8c\u5168\u6c92\u6709\u7528"
         bad_msh6 = "MSH-6 is the primary key for inbound orders."
         self.assertTrue(runner.grade_assertions(good_msh6, vaw05_msh6)[0])
         self.assertFalse(runner.grade_assertions(bad_msh6, vaw05_msh6)[0])
 
-    def test_resolve_git_sha_fallback_list(self) -> None:
+    def test_resolve_repo_path_and_git_sha_fallback(self) -> None:
         repo = Path(__file__).resolve().parents[2]
         sha = runner.resolve_git_sha(repo, ["nonexistent-branch-xyz", "HEAD"])
         self.assertEqual(len(sha), 40)
+        resolved = runner.resolve_repo_path("${PAF_REPOS_ROOT}/demo", Path("/tmp/custom-root"))
+        self.assertEqual(resolved, Path("/tmp/custom-root/demo").resolve())
 
 
 if __name__ == "__main__":

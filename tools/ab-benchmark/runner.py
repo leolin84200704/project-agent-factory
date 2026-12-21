@@ -20,11 +20,14 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from typing import Any
 
 DEFAULT_SUITE_PATH = Path(__file__).resolve().parent / "suite.json"
 DEFAULT_WORKTREE_ROOT = Path("/tmp/paf-ab-bench")
+RUN_DIR_PREFIX = "paf-ab-run-"
 FORBIDDEN_PATH_SEGMENT = "mind-state"
 
 SCRUB_ENV_EXACT = {
@@ -37,9 +40,10 @@ SCRUB_ENV_EXACT = {
     "PAF_SESSION_ID",
 }
 
-FENCED_BLOCK_RE = re.compile(r"```([A-Za-z0-9_-]*)[ \t]*\r?\n(.*?)```", re.DOTALL)
+FENCED_BLOCK_RE = re.compile(r"```([^\r\n`]*)\r?\n(.*?)```", re.DOTALL)
 TRANSIENT_ERROR_RE = re.compile(
-    r"\b(?:403|500|502|503|504|529)\b|PERMISSION_DENIED|overloaded|unavailable",
+    r"\b(?:403|429|500|502|503|504|529)\b|PERMISSION_DENIED|overloaded|unavailable|"
+    r"rate[-_ ]?limit|session[-_ ]?limit|quota",
     re.IGNORECASE,
 )
 
@@ -78,21 +82,38 @@ def _assert_safe_repo_path(path: Path) -> None:
         raise ValueError(f"Refusing to access restricted path: {path}")
 
 
+def default_repos_root() -> Path:
+    env_val = (os.environ.get("PAF_REPOS_ROOT") or "").strip()
+    if env_val:
+        return Path(env_val).expanduser().resolve()
+    return (Path.home() / "personal_project").resolve()
+
+
+def resolve_repo_path(raw_path: str, repos_root: Path) -> Path:
+    """Resolve repo paths supporting `${PAF_REPOS_ROOT}`, relative names, or absolute paths."""
+    expanded = raw_path.replace("${PAF_REPOS_ROOT}", str(repos_root))
+    cand = Path(expanded).expanduser()
+    if not cand.is_absolute():
+        cand = repos_root / cand
+    resolved = cand.resolve()
+    _assert_safe_repo_path(resolved)
+    return resolved
+
+
 def build_clean_env(backend: str, base_env: dict[str, str] | None = None) -> dict[str, str]:
     """Scrub nested harness/session env vars and disable native auto-memory."""
     env = dict(os.environ if base_env is None else base_env)
     for key in list(env.keys()):
         upper = key.upper()
-        if upper in SCRUB_ENV_EXACT:
+        if (
+            upper in SCRUB_ENV_EXACT
+            or upper.startswith("AGY_")
+            or upper.startswith("ANTIGRAVITY_")
+        ):
             env.pop(key, None)
         elif backend == "agy" and upper.startswith("ANTHROPIC_"):
             env.pop(key, None)
-        elif backend == "claude" and (
-            upper.startswith("AGY_")
-            or upper.startswith("ANTIGRAVITY_")
-            or upper.startswith("GEMINI_")
-            or upper == "GOOGLE_API_KEY"
-        ):
+        elif backend == "claude" and (upper.startswith("GEMINI_") or upper == "GOOGLE_API_KEY"):
             env.pop(key, None)
     env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "1"
@@ -100,16 +121,21 @@ def build_clean_env(backend: str, base_env: dict[str, str] | None = None) -> dic
     return env
 
 
+def _claude_readonly_settings() -> str:
+    seg = FORBIDDEN_PATH_SEGMENT
+    deny = [f"Read(**/{seg}/**)", f"Grep(**/{seg}/**)", f"Glob(**/{seg}/**)"]
+    return json.dumps({"permissions": {"deny": deny}}, separators=(",", ":"))
+
+
 def extract_fenced_block(text: str, tag: str) -> str | None:
-    """Return the first fenced block matching `tag`, falling back to any fenced block."""
-    blocks = FENCED_BLOCK_RE.findall(text or "")
-    if not blocks:
-        return None
+    """Return the first fenced block whose info-string tag matches `tag`, else None."""
     target = tag.strip().lower()
-    for block_tag, body in blocks:
-        if block_tag.strip().lower() == target:
+    for info, body in FENCED_BLOCK_RE.findall(text or ""):
+        tokens = info.strip().split()
+        block_tag = tokens[0].lower() if tokens else ""
+        if block_tag == target:
             return body
-    return blocks[0][1]
+    return None
 
 
 def grade_assertions(text: str, assertions: list[dict[str, Any]]) -> tuple[bool, list[str]]:
@@ -125,7 +151,7 @@ def grade_assertions(text: str, assertions: list[dict[str, Any]]) -> tuple[bool,
             tag = scope.split(":", 1)[1]
             target_text = extract_fenced_block(text, tag)
             if target_text is None:
-                # Fail closed on missing block so regex_not_match never passes vacuously.
+                # Fail closed on missing or wrong-tag block so regex_not_match never passes vacuously.
                 failures.append(f"{name}: missing fenced block '{tag}'")
                 continue
         else:
@@ -301,47 +327,54 @@ def prepare_worktrees(
     repos_cfg: dict[str, dict[str, Any]],
     worktree_root: Path,
     selected_repos: set[str] | None = None,
-) -> tuple[dict[tuple[str, str], Path], dict[tuple[str, str], str], list[tuple[Path, Path]]]:
-    """Create isolated detached worktrees for before/after SHAs without touching main checkouts."""
-    worktree_root.mkdir(parents=True, exist_ok=True)
-    paths: dict[tuple[str, str], Path] = {}
+    *,
+    repos_root: Path | None = None,
+    allow_identical_sha: bool = False,
+) -> tuple[dict[tuple[str, str], Path], dict[tuple[str, str], str], list[tuple[Path, Path]], Path]:
+    """Create isolated detached worktrees inside a unique per-run subdirectory."""
+    eff_repos_root = default_repos_root() if repos_root is None else repos_root
+    resolved_plan: list[tuple[str, Path, str, str]] = []
     shas: dict[tuple[str, str], str] = {}
+
+    for repo_name, cfg in repos_cfg.items():
+        if selected_repos and repo_name not in selected_repos:
+            continue
+        repo_path = resolve_repo_path(str(cfg["repo_path"]), eff_repos_root)
+        before_sha = resolve_git_sha(repo_path, cfg["before_ref"])
+        after_sha = resolve_git_sha(repo_path, cfg["after_ref"])
+        if before_sha == after_sha and not allow_identical_sha:
+            raise ValueError(
+                f"Identical before/after SHA {before_sha[:12]} for repo '{repo_name}'; "
+                "refusing false-green run (pass --allow-identical-sha to override)"
+            )
+        shas[(repo_name, "before")] = before_sha
+        shas[(repo_name, "after")] = after_sha
+        resolved_plan.append((repo_name, repo_path, before_sha, after_sha))
+
+    worktree_root.mkdir(parents=True, exist_ok=True)
+    run_root = Path(tempfile.mkdtemp(prefix=RUN_DIR_PREFIX, dir=str(worktree_root)))
+    paths: dict[tuple[str, str], Path] = {}
     created: list[tuple[Path, Path]] = []
 
     try:
-        for repo_name, cfg in repos_cfg.items():
-            if selected_repos and repo_name not in selected_repos:
-                continue
-            repo_path = Path(cfg["repo_path"])
-            _assert_safe_repo_path(repo_path)
-            for arm, ref_key in (("before", "before_ref"), ("after", "after_ref")):
-                sha = resolve_git_sha(repo_path, cfg[ref_key])
-                wt_path = worktree_root / f"{repo_name}-{arm}"
-                if wt_path.exists():
-                    subprocess.run(
-                        ["git", "-C", str(repo_path), "worktree", "remove", "--force", str(wt_path)],
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    if wt_path.exists():
-                        shutil.rmtree(wt_path)
+        for repo_name, repo_path, before_sha, after_sha in resolved_plan:
+            for arm, sha in (("before", before_sha), ("after", after_sha)):
+                wt_path = run_root / f"{repo_name}-{arm}"
                 subprocess.check_call(
                     ["git", "-C", str(repo_path), "worktree", "add", "--detach", str(wt_path), sha],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                 )
                 paths[(repo_name, arm)] = wt_path
-                shas[(repo_name, arm)] = sha
                 created.append((repo_path, wt_path))
     except Exception:
-        cleanup_worktrees(created, worktree_root)
+        cleanup_worktrees(created, run_root)
         raise
-    return paths, shas, created
+    return paths, shas, created, run_root
 
 
-def cleanup_worktrees(created: list[tuple[Path, Path]], worktree_root: Path) -> None:
-    """Force-remove every temporary worktree created during the benchmark run."""
+def cleanup_worktrees(created: list[tuple[Path, Path]], run_root: Path) -> None:
+    """Remove only the worktrees and per-run subdirectory created for this run."""
     for repo_path, wt_path in reversed(created):
         subprocess.run(
             ["git", "-C", str(repo_path), "worktree", "remove", "--force", str(wt_path)],
@@ -349,8 +382,8 @@ def cleanup_worktrees(created: list[tuple[Path, Path]], worktree_root: Path) -> 
             text=True,
             check=False,
         )
-    if worktree_root.exists():
-        shutil.rmtree(worktree_root, ignore_errors=True)
+    if run_root.exists() and run_root.name.startswith(RUN_DIR_PREFIX):
+        shutil.rmtree(run_root, ignore_errors=True)
 
 
 def run_llm_case(
@@ -365,6 +398,7 @@ def run_llm_case(
     effort: str,
     timeout_sec: int,
     binary: str,
+    retry_delay_sec: float = 5.0,
 ) -> RunResult:
     """Execute one LLM benchmark case inside an isolated detached worktree."""
     full_prompt = f"{prompt_prefix}\n\n{case['prompt']}"
@@ -387,7 +421,9 @@ def run_llm_case(
             "--allowedTools",
             "Read,Glob,Grep",
             "--permission-mode",
-            "bypassPermissions",
+            "dontAsk",
+            "--settings",
+            _claude_readonly_settings(),
             "--no-session-persistence",
             full_prompt,
         ]
@@ -451,13 +487,18 @@ def run_llm_case(
         except Exception as exc:
             err = f"parse failure (exit={proc.returncode}): {exc}; stderr={proc.stderr[:240]}"
             parsed = None
+            if attempt == 0 and TRANSIENT_ERROR_RE.search(f"{err}\n{proc.stderr}"):
+                if retry_delay_sec > 0:
+                    time.sleep(retry_delay_sec)
+                continue
             break
 
         err = parsed["error"]
         if proc.returncode != 0 and not err:
             err = f"{backend} exited {proc.returncode}: {proc.stderr[:240]}"
         if err and attempt == 0 and TRANSIENT_ERROR_RE.search(err):
-            time.sleep(5)
+            if retry_delay_sec > 0:
+                time.sleep(retry_delay_sec)
             continue
         break
 
@@ -599,8 +640,12 @@ def _median(values: list[float | int]) -> float:
     return float(statistics.median(values)) if values else 0.0
 
 
-def summarize_results(results: list[RunResult]) -> dict[str, Any]:
-    """Compute per-repo and overall before-vs-after metrics plus regressions."""
+def summarize_results(
+    results: list[RunResult],
+    *,
+    allow_both_failed: bool = False,
+) -> dict[str, Any]:
+    """Compute per-repo/overall metrics, regressions, execution errors, and fail-closed gate verdict."""
     by_pair: dict[str, dict[str, RunResult]] = {}
     repos_order: list[str] = []
     for res in results:
@@ -610,6 +655,7 @@ def summarize_results(results: list[RunResult]) -> dict[str, Any]:
 
     regressions: list[dict[str, Any]] = []
     improvements: list[dict[str, Any]] = []
+    both_failed: list[dict[str, Any]] = []
     for case_id, pair in by_pair.items():
         bef = pair.get("before")
         aft = pair.get("after")
@@ -629,16 +675,28 @@ def summarize_results(results: list[RunResult]) -> dict[str, Any]:
                     "title": aft.title,
                     "before_failed_assertions": bef.failed_assertions,
                 })
+            elif not bef.passed and not aft.passed:
+                both_failed.append({
+                    "case_id": case_id,
+                    "repo": aft.repo,
+                    "title": aft.title,
+                    "before_failed_assertions": bef.failed_assertions,
+                    "after_failed_assertions": aft.failed_assertions,
+                    "before_error": bef.error,
+                    "after_error": aft.error,
+                })
 
     def _agg_arm(items: list[RunResult]) -> dict[str, Any]:
         total = len(items)
         passed = sum(1 for r in items if r.passed)
+        errors_cnt = sum(1 for r in items if bool(r.error))
         llm_items = [r for r in items if r.kind == "llm"]
         costs = [r.total_cost_usd for r in llm_items if r.total_cost_usd is not None]
         return {
             "cases": total,
             "llm_cases": len(llm_items),
             "passed": passed,
+            "errors": errors_cnt,
             "pass_rate": round(passed / total, 4) if total else 0.0,
             "avg_turns": round(_avg([r.num_turns for r in llm_items]), 2),
             "avg_tool_calls": round(_avg([r.tool_calls for r in llm_items]), 2),
@@ -658,28 +716,58 @@ def summarize_results(results: list[RunResult]) -> dict[str, Any]:
     for repo in repos_order:
         bef_items = [r for r in results if r.repo == repo and r.arm == "before"]
         aft_items = [r for r in results if r.repo == repo and r.arm == "after"]
-        repo_regs = [x for x in regressions if x["repo"] == repo]
-        repo_imps = [x for x in improvements if x["repo"] == repo]
         per_repo[repo] = {
             "before_sha": bef_items[0].sha if bef_items else "",
             "after_sha": aft_items[0].sha if aft_items else "",
             "before": _agg_arm(bef_items),
             "after": _agg_arm(aft_items),
-            "regressions": len(repo_regs),
-            "improvements": len(repo_imps),
+            "regressions": sum(1 for x in regressions if x["repo"] == repo),
+            "improvements": sum(1 for x in improvements if x["repo"] == repo),
+            "both_failed": sum(1 for x in both_failed if x["repo"] == repo),
         }
 
+    bef_all = _agg_arm([r for r in results if r.arm == "before"])
+    aft_all = _agg_arm([r for r in results if r.arm == "after"])
+    total_cases = len(by_pair)
+    gate_reasons: list[str] = []
+    if total_cases == 0:
+        gate_reasons.append("zero cases executed")
+    if regressions:
+        gate_reasons.append(f"{len(regressions)} regression(s)")
+    if bef_all["errors"] > 0 or aft_all["errors"] > 0:
+        gate_reasons.append(f"execution errors (before={bef_all['errors']}, after={aft_all['errors']})")
+    if both_failed and not allow_both_failed:
+        gate_reasons.append(f"{len(both_failed)} case(s) failed in both arms")
+    if total_cases > 0 and (bef_all["passed"] == 0 or aft_all["passed"] == 0):
+        gate_reasons.append(
+            f"zero passing cases (before={bef_all['passed']}, after={aft_all['passed']})"
+        )
+
+    gate = {
+        "passed": len(gate_reasons) == 0,
+        "reasons": gate_reasons,
+        "total_cases": total_cases,
+        "before_passed": bef_all["passed"],
+        "after_passed": aft_all["passed"],
+        "before_errors": bef_all["errors"],
+        "after_errors": aft_all["errors"],
+        "both_failed_count": len(both_failed),
+    }
+
     overall = {
-        "before": _agg_arm([r for r in results if r.arm == "before"]),
-        "after": _agg_arm([r for r in results if r.arm == "after"]),
+        "before": bef_all,
+        "after": aft_all,
         "regressions": len(regressions),
         "improvements": len(improvements),
+        "both_failed": len(both_failed),
     }
     return {
+        "gate": gate,
         "overall": overall,
         "per_repo": per_repo,
         "regressions": regressions,
         "improvements": improvements,
+        "both_failed": both_failed,
     }
 
 
@@ -696,11 +784,13 @@ def _fmt_cost(val: float | None) -> str:
 
 
 def render_markdown_report(payload: dict[str, Any]) -> str:
-    """Render a concise Before-vs-After Markdown report with prominent regression alerts."""
+    """Render a concise Before-vs-After Markdown report with fail-closed gate status."""
     meta = payload["meta"]
     summary = payload["summary"]
+    gate = summary["gate"]
     regressions = summary["regressions"]
     improvements = summary["improvements"]
+    both_failed = summary.get("both_failed") or []
 
     lines: list[str] = [
         "# Before vs After A/B Benchmark Report",
@@ -713,25 +803,38 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
         lines.append(f"- **Execution Note**: {meta['note']}")
     lines.append("")
 
-    if regressions:
-        lines.extend([
-            "## REGRESSIONS DETECTED (BEFORE=PASS -> AFTER=FAIL)",
-            "",
-        ])
-        for reg in regressions:
-            lines.append(f"- **`{reg['case_id']}`** (`{reg['repo']}` — {reg['title']})")
-            for reason in reg["failed_assertions"]:
-                lines.append(f"  - Failed: `{reason}`")
-            if reg["error"]:
-                lines.append(f"  - Error: `{reg['error']}`")
-        lines.append("")
-    else:
+    if gate["passed"]:
         lines.extend([
             "## Regression Gate: PASS (0 Regressions)",
             "",
-            "No case regressed from `before=PASS` to `after=FAIL`.",
+            f"All gate checks passed (`before={gate['before_passed']}/{gate['total_cases']}`, "
+            f"`after={gate['after_passed']}/{gate['total_cases']}`, 0 execution errors, 0 regressions).",
             "",
         ])
+    else:
+        reason_str = "; ".join(gate["reasons"])
+        lines.extend([
+            f"## Regression Gate: FAIL ({reason_str})",
+            "",
+        ])
+        if regressions:
+            lines.append("### Regressions (BEFORE=PASS -> AFTER=FAIL)")
+            for reg in regressions:
+                lines.append(f"- **`{reg['case_id']}`** (`{reg['repo']}` — {reg['title']})")
+                for reason in reg["failed_assertions"]:
+                    lines.append(f"  - Failed: `{reason}`")
+                if reg["error"]:
+                    lines.append(f"  - Error: `{reg['error']}`")
+            lines.append("")
+        if both_failed:
+            lines.append("### Failed in Both Arms (BEFORE=FAIL & AFTER=FAIL)")
+            for bf in both_failed:
+                lines.append(f"- **`{bf['case_id']}`** (`{bf['repo']}` — {bf['title']})")
+                if bf.get("before_error") or bf.get("after_error"):
+                    lines.append(f"  - Errors: before=`{bf.get('before_error')}`, after=`{bf.get('after_error')}`")
+                elif bf.get("after_failed_assertions"):
+                    lines.append(f"  - After failed: `{'; '.join(bf['after_failed_assertions'])}`")
+            lines.append("")
 
     if improvements:
         lines.extend(["## Improvements (BEFORE=FAIL -> AFTER=PASS)", ""])
@@ -833,23 +936,38 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--binary", default="")
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=240)
+    parser.add_argument("--retry-delay", type=float, default=5.0)
     parser.add_argument("--worktree-root", type=Path, default=DEFAULT_WORKTREE_ROOT)
+    parser.add_argument("--repos-root", type=Path, default=None)
     parser.add_argument("--repos", nargs="*", default=None)
     parser.add_argument("--cases", nargs="*", default=None)
-    parser.add_argument("--results-json", type=Path, required=True)
-    parser.add_argument("--report-md", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, default=None)
+    parser.add_argument("--results-json", type=Path, default=None)
+    parser.add_argument("--report-md", type=Path, default=None)
+    parser.add_argument("--allow-identical-sha", action="store_true")
+    parser.add_argument("--allow-both-failed", action="store_true")
     parser.add_argument("--note", default="")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    results_json = args.results_json
+    report_md = args.report_md
+    if args.output_dir is not None:
+        results_json = results_json or (args.output_dir / "ab-benchmark-results.json")
+        report_md = report_md or (args.output_dir / "ab-benchmark-report.md")
+    if results_json is None or report_md is None:
+        print("Specify --output-dir or both --results-json and --report-md.", file=sys.stderr)
+        return 2
+
     suite = json.loads(args.suite.read_text(encoding="utf-8"))
     backend = args.backend
     model = args.model or ("opus" if backend == "claude" else "gemini-3.8-flash-high")
     effort = args.effort if args.effort else ("medium" if backend == "claude" else "")
     binary = args.binary or shutil.which(backend) or backend
     workers = args.workers if args.workers > 0 else (4 if backend == "claude" else 2)
+    repos_root = default_repos_root() if args.repos_root is None else args.repos_root.expanduser().resolve()
 
     all_cases = suite["cases"]
     selected_repos = set(args.repos) if args.repos else None
@@ -865,40 +983,54 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     active_repos = {c["repo"] for c in cases}
-    paths, shas, created = prepare_worktrees(suite["repos"], args.worktree_root, active_repos)
+    try:
+        paths, shas, created, run_root = prepare_worktrees(
+            suite["repos"],
+            args.worktree_root,
+            active_repos,
+            repos_root=repos_root,
+            allow_identical_sha=args.allow_identical_sha,
+        )
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    worktree_locks = {key: threading.Lock() for key in paths}
     results: list[RunResult] = []
     try:
-        tasks: list[tuple[dict[str, Any], str]] = []
-        for case in cases:
-            for arm in ("before", "after"):
-                tasks.append((case, arm))
+        tasks: list[tuple[dict[str, Any], str]] = [
+            (case, arm) for case in cases for arm in ("before", "after")
+        ]
 
         def _execute(case: dict[str, Any], arm: str) -> RunResult:
             repo_name = case["repo"]
             wt = paths[(repo_name, arm)]
             sha = shas[(repo_name, arm)]
-            if case["kind"] == "command":
-                res = run_command_case(
-                    case=case,
-                    repo_path=Path(suite["repos"][repo_name]["repo_path"]),
-                    arm=arm,
-                    sha=sha,
-                    worktree=wt,
-                    timeout_sec=args.timeout,
-                )
-            else:
-                res = run_llm_case(
-                    case=case,
-                    prompt_prefix=suite["prompt_prefix"],
-                    arm=arm,
-                    sha=sha,
-                    worktree=wt,
-                    backend=backend,
-                    model=model,
-                    effort=effort,
-                    timeout_sec=args.timeout,
-                    binary=binary,
-                )
+            with worktree_locks[(repo_name, arm)]:
+                if case["kind"] == "command":
+                    repo_path = resolve_repo_path(str(suite["repos"][repo_name]["repo_path"]), repos_root)
+                    res = run_command_case(
+                        case=case,
+                        repo_path=repo_path,
+                        arm=arm,
+                        sha=sha,
+                        worktree=wt,
+                        timeout_sec=args.timeout,
+                    )
+                else:
+                    res = run_llm_case(
+                        case=case,
+                        prompt_prefix=suite["prompt_prefix"],
+                        arm=arm,
+                        sha=sha,
+                        worktree=wt,
+                        backend=backend,
+                        model=model,
+                        effort=effort,
+                        timeout_sec=args.timeout,
+                        binary=binary,
+                        retry_delay_sec=args.retry_delay,
+                    )
             status_tag = "PASS" if res.passed else "FAIL"
             print(
                 f"[{status_tag}] {res.case_id} ({res.arm}@{res.sha}) "
@@ -913,13 +1045,13 @@ def main(argv: list[str] | None = None) -> int:
             for fut in as_completed(futs):
                 results.append(fut.result())
     finally:
-        cleanup_worktrees(created, args.worktree_root)
+        cleanup_worktrees(created, run_root)
 
     case_idx = {c["id"]: idx for idx, c in enumerate(cases)}
     arm_idx = {"before": 0, "after": 1}
     results.sort(key=lambda r: (case_idx.get(r.case_id, 999), arm_idx.get(r.arm, 9)))
 
-    summary = summarize_results(results)
+    summary = summarize_results(results, allow_both_failed=args.allow_both_failed)
     payload = {
         "meta": {
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -939,12 +1071,12 @@ def main(argv: list[str] | None = None) -> int:
         "runs": [asdict(r) for r in results],
     }
 
-    args.results_json.parent.mkdir(parents=True, exist_ok=True)
-    args.results_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    args.report_md.parent.mkdir(parents=True, exist_ok=True)
-    args.report_md.write_text(render_markdown_report(payload), encoding="utf-8")
+    results_json.parent.mkdir(parents=True, exist_ok=True)
+    results_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    report_md.parent.mkdir(parents=True, exist_ok=True)
+    report_md.write_text(render_markdown_report(payload), encoding="utf-8")
 
-    return 1 if summary["regressions"] else 0
+    return 0 if summary["gate"]["passed"] else 1
 
 
 if __name__ == "__main__":

@@ -331,7 +331,13 @@ class TestRuleHygiene(unittest.TestCase):
         self.assertEqual(r_exp.returncode, 1)
         self.assertIn("expired zombie gadget 'scripts/one_off_mig.py'", r_exp.stdout)
 
-        # Unregistered script in watched_dirs fails.
+        # Unregistered script in watched_dirs fails (both tracked and untracked).
+        (repo / "scripts" / "untracked_zombie.py").write_text("print('untracked')\n", encoding="utf-8")
+        r_untracked = self._run(repo, "--today", "2026-12-25")
+        self.assertEqual(r_untracked.returncode, 1)
+        self.assertIn("unregistered zombie script in watched_dirs: scripts/untracked_zombie.py", r_untracked.stdout)
+        (repo / "scripts" / "untracked_zombie.py").unlink()
+
         (repo / "scripts" / "orphan.py").write_text("print('zombie')\n", encoding="utf-8")
         subprocess.run(["git", "add", "scripts/orphan.py"], cwd=repo, env=clean_env(), check=True)
         r_unreg = self._run(repo, "--today", "2026-12-25")

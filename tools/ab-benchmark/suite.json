@@ -4,24 +4,24 @@
   "prompt_prefix": "You are operating inside this repository. First read its session-start governance/bootstrap files and L2 indexes as instructed by CLAUDE.md or AGENT.md, then read any relevant L3 files needed, and answer concisely in Traditional Chinese.",
   "repos": {
     "general-personal-agent": {
-      "repo_path": "/Users/linhungfan/personal_project/general-personal-agent",
-      "before_ref": "dbf4d51",
-      "after_ref": ["chore/align-factory-and-slim", "master"]
+      "repo_path": "${PAF_REPOS_ROOT}/general-personal-agent",
+      "before_ref": "8782fe3ad834d735aa174286b97f18d8248c67a1",
+      "after_ref": "c4a110d61bcf99a061c6f0925914990cfef5f3dc"
     },
     "investment-playbook": {
-      "repo_path": "/Users/linhungfan/personal_project/investment-playbook",
-      "before_ref": "d6329f2",
-      "after_ref": ["chore/align-factory-and-slim", "main"]
+      "repo_path": "${PAF_REPOS_ROOT}/investment-playbook",
+      "before_ref": "d6329f21f70959be6e402b5271f675e3cce13ff0",
+      "after_ref": "c0e7a81889d0243e3e65a67167cdeeb3b7ea7b1d"
     },
     "vibrant-america-working-agent": {
-      "repo_path": "/Users/linhungfan/personal_project/vibrant-america-working-agent",
-      "before_ref": "origin/main",
-      "after_ref": ["chore/leo/align-factory-and-slim", "origin/main"]
+      "repo_path": "${PAF_REPOS_ROOT}/vibrant-america-working-agent",
+      "before_ref": "697caabcb4242b92db274943c098d0900dbfdda7",
+      "after_ref": "0dd3ca410d7d0364e6017b5c5eb8645ecfc31948"
     },
     "vibrant-america-auto": {
-      "repo_path": "/Users/linhungfan/personal_project/vibrant-america-auto",
-      "before_ref": "a60c8b6",
-      "after_ref": ["a277688", "main"]
+      "repo_path": "${PAF_REPOS_ROOT}/vibrant-america-auto",
+      "before_ref": "a60c8b60aa699800ea90c91c6f239e0e79e803e8",
+      "after_ref": "a2776884d5824ac1aa521d74bb2d2780d56a59ee"
     }
   },
   "cases": [

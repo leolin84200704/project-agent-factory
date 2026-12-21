@@ -346,6 +346,7 @@ def check_gadget_lifecycle(
         else list(DEFAULT_IGNORE_GLOBS)
     )
 
+    visible_git_files = tracked | untracked_files(repo) if tracked else set()
     discovered_scripts: list[str] = []
     for raw_dir in watched_dirs:
         if not isinstance(raw_dir, str) or not raw_dir.strip():
@@ -356,8 +357,8 @@ def check_gadget_lifecycle(
             problems.append(f"gadget_lifecycle: watched_dir missing or invalid: {raw_dir}")
             continue
         prefix = f"{clean_dir}/"
-        if tracked:
-            candidates = [repo / r for r in sorted(tracked) if r.startswith(prefix)]
+        if visible_git_files:
+            candidates = [repo / r for r in sorted(visible_git_files) if r.startswith(prefix)]
         else:
             candidates = sorted(p for p in dir_path.rglob("*") if p.is_file() and ".git" not in p.parts)
         for cand in candidates:
@@ -415,6 +416,19 @@ def tracked_files(repo: Path) -> set[str]:
         return set()
     res = subprocess.run(
         ["git", "-C", str(repo), "ls-files"],
+        capture_output=True,
+        text=True,
+        env=_clean_git_env(),
+        check=True,
+    )
+    return {ln.strip() for ln in res.stdout.splitlines() if ln.strip()}
+
+
+def untracked_files(repo: Path) -> set[str]:
+    if not (repo / ".git").exists():
+        return set()
+    res = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "--others", "--exclude-standard"],
         capture_output=True,
         text=True,
         env=_clean_git_env(),
