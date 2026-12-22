@@ -17,7 +17,14 @@ INSTALL_SH = FACTORY_ROOT / "framework" / "scripts" / "install-launchd.sh"
 PAF_BIN = FACTORY_ROOT / "bin" / "paf"
 
 
-def _make_fake_launchctl(bin_dir: Path, log_path: Path, *, fail_bootstrap: bool = False) -> Path:
+def _make_fake_launchctl(
+    bin_dir: Path,
+    log_path: Path,
+    *,
+    fail_bootstrap: bool = False,
+    fail_first_print: bool = False,
+    fail_all_verify: bool = False,
+) -> Path:
     script = bin_dir / "launchctl"
     body = (
         "#!/usr/bin/env python3\n"
@@ -26,8 +33,15 @@ def _make_fake_launchctl(bin_dir: Path, log_path: Path, *, fail_bootstrap: bool 
         "entries = json.loads(log.read_text(encoding='utf-8')) if log.exists() else []\n"
         "entries.append(sys.argv[1:])\n"
         "log.write_text(json.dumps(entries), encoding='utf-8')\n"
-        f"if {fail_bootstrap!r} and len(sys.argv) > 1 and sys.argv[1] == 'bootstrap':\n"
+        "cmd = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+        f"if {fail_bootstrap!r} and cmd == 'bootstrap':\n"
         "    sys.exit(1)\n"
+        f"if {fail_all_verify!r} and cmd in ('print', 'list'):\n"
+        "    sys.exit(1)\n"
+        f"if {fail_first_print!r} and cmd == 'print':\n"
+        "    prior_prints = sum(1 for e in entries[:-1] if e and e[0] == 'print')\n"
+        "    if prior_prints == 0:\n"
+        "        sys.exit(113)\n"
         "sys.exit(0)\n"
     )
     script.write_text(body, encoding="utf-8")
@@ -109,6 +123,7 @@ class TestInstallLaunchd(unittest.TestCase):
         self.assertEqual(calls[0], ["bootout", f"{domain}/com.demo-agent.dream"])
         self.assertEqual(calls[1], ["enable", f"{domain}/com.demo-agent.dream"])
         self.assertEqual(calls[2][0:2], ["bootstrap", domain])
+        self.assertEqual(calls[3], ["print", f"{domain}/com.demo-agent.dream"])
         self.assertFalse(any(c and c[0] == "load" for c in calls))
 
     def test_install_falls_back_to_legacy_load_when_bootstrap_fails(self) -> None:
@@ -119,6 +134,21 @@ class TestInstallLaunchd(unittest.TestCase):
         verbs = [c[0] for c in calls]
         self.assertIn("bootstrap", verbs)
         self.assertIn("load", verbs)
+        self.assertIn("print", verbs)
+
+    def test_install_falls_back_when_bootstrap_succeeds_but_print_fails(self) -> None:
+        _make_fake_launchctl(self.fake_bin, self.log_path, fail_first_print=True)
+        proc = self._run("--agent-dir", str(self.agent_dir))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        calls = json.loads(self.log_path.read_text(encoding="utf-8"))
+        verbs = [c[0] for c in calls]
+        self.assertEqual(verbs, ["bootout", "enable", "bootstrap", "print", "unload", "load", "print"])
+
+    def test_install_fails_loud_when_post_load_verification_fails(self) -> None:
+        _make_fake_launchctl(self.fake_bin, self.log_path, fail_all_verify=True)
+        proc = self._run("--agent-dir", str(self.agent_dir))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("failed to verify launchd registration", proc.stderr)
 
     def test_stale_weekly_plist_pruned_only_when_target_missing_or_forced(self) -> None:
         launch_dir = self.fake_home / "Library" / "LaunchAgents"

@@ -159,9 +159,15 @@ launchctl bootout "$DOMAIN/$DREAM_LABEL" 2>/dev/null \
     || launchctl bootout "$DOMAIN" "$DREAM_PLIST" 2>/dev/null \
     || true
 launchctl enable "$DOMAIN/$DREAM_LABEL" 2>/dev/null || true
-if ! launchctl bootstrap "$DOMAIN" "$DREAM_PLIST" 2>/dev/null; then
+if ! launchctl bootstrap "$DOMAIN" "$DREAM_PLIST" 2>/dev/null \
+    || ! launchctl print "$DOMAIN/$DREAM_LABEL" >/dev/null 2>&1; then
     launchctl unload "$DREAM_PLIST" 2>/dev/null || true
     launchctl load "$DREAM_PLIST"
+    if ! launchctl print "$DOMAIN/$DREAM_LABEL" >/dev/null 2>&1 \
+        && ! launchctl list "$DREAM_LABEL" >/dev/null 2>&1; then
+        echo "error: failed to verify launchd registration for $DREAM_LABEL" >&2
+        exit 1
+    fi
 fi
 echo "installed + loaded: $DREAM_PLIST"
 
