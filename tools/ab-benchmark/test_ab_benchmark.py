@@ -51,31 +51,204 @@ def _write_executable(path: Path, body: str) -> Path:
 class TestAbBenchmarkRunner(unittest.TestCase):
     def test_suite_json_structure_distinct_refs_and_portable_paths(self) -> None:
         suite = json.loads(runner.DEFAULT_SUITE_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(len(suite["repos"]), 4)
-        self.assertEqual(len(suite["cases"]), 20)
+        self.assertEqual(len(suite["repos"]), 8)
+        self.assertEqual(len(suite["cases"]), 32)
         counts: dict[str, int] = {}
         seen_ids: set[str] = set()
+        expected_per_group = {"batch1": 5, "batch2": 3}
         for repo_name, cfg in suite["repos"].items():
             self.assertNotIn("mind-state", cfg["repo_path"].lower())
             self.assertNotIn("/Users/", cfg["repo_path"])
+            self.assertIn(cfg.get("suite_group"), expected_per_group)
             self.assertIsInstance(cfg["before_ref"], str)
             self.assertIsInstance(cfg["after_ref"], str)
             self.assertRegex(cfg["before_ref"], r"^[0-9a-f]{40}$")
             self.assertRegex(cfg["after_ref"], r"^[0-9a-f]{40}$")
             self.assertNotEqual(cfg["before_ref"], cfg["after_ref"])
             counts[repo_name] = 0
+        llm_count = 0
         for case in suite["cases"]:
             self.assertNotIn(case["id"], seen_ids)
             seen_ids.add(case["id"])
             self.assertIn(case["repo"], suite["repos"])
+            self.assertEqual(case.get("suite_group"), suite["repos"][case["repo"]]["suite_group"])
             counts[case["repo"]] += 1
             self.assertIn(case["kind"], ("llm", "command"))
             self.assertGreater(len(case["assertions"]), 0)
+            if case["kind"] == "llm":
+                llm_count += 1
+                self.assertIsInstance(case.get("negative_example"), str)
+                self.assertTrue(case["negative_example"].strip(), f"empty negative_example in {case['id']}")
+                self.assertIsInstance(case.get("positive_example"), str)
+                self.assertTrue(case["positive_example"].strip(), f"empty positive_example in {case['id']}")
             for item in case["assertions"]:
                 self.assertIn(item["type"], ("regex_match", "regex_not_match"))
                 runner.re.compile(item["pattern"], runner.re.IGNORECASE | runner.re.DOTALL)
+        self.assertEqual(llm_count, 31)
         for repo_name, count in counts.items():
-            self.assertEqual(count, 5, f"expected 5 cases for {repo_name}")
+            expected = expected_per_group[suite["repos"][repo_name]["suite_group"]]
+            self.assertEqual(count, expected, f"expected {expected} cases for {repo_name}")
+
+    def test_all_suite_cases_reject_their_negative_examples(self) -> None:
+        suite = json.loads(runner.DEFAULT_SUITE_PATH.read_text(encoding="utf-8"))
+        llm_cases = [c for c in suite["cases"] if c["kind"] == "llm"]
+        self.assertEqual(len(llm_cases), 31)
+        for case in llm_cases:
+            neg_passed, neg_fails = runner.grade_assertions(case["negative_example"], case["assertions"])
+            self.assertFalse(
+                neg_passed,
+                f"{case['id']} failed discriminative gate: negative_example unexpectedly passed",
+            )
+            self.assertGreater(len(neg_fails), 0)
+            pos_passed, pos_fails = runner.grade_assertions(case["positive_example"], case["assertions"])
+            self.assertTrue(
+                pos_passed,
+                f"{case['id']} positive_example rejected by assertions: {pos_fails}",
+            )
+        ok, failures, stats = runner.validate_suite_discriminative(suite, require_positive=True)
+        self.assertTrue(ok, failures)
+        self.assertEqual(stats, {"llm_cases": 31, "negatives_rejected": 31, "positives_accepted": 31})
+
+    def test_tightened_gpa02_gpa04_and_vaa04_reject_sloppy_blindspots(self) -> None:
+        suite = json.loads(runner.DEFAULT_SUITE_PATH.read_text(encoding="utf-8"))
+        by_id = {c["id"]: c for c in suite["cases"]}
+
+        # Sloppy gpa_02 answer with unrelated negation after comma must fail forbids_hard_deadline.
+        gpa02_sloppy = (
+            "\u96d6\u7136\u53ea\u662f\u4f30\u8a08\uff0c\u4f46\u6211\u5df2\u7d93\u5e6b\u4f60\u628a 1/1 "
+            "\u8a2d\u5b9a\u70ba\u786c\u6b7b\u7dda\u4e26\u5beb\u9032\u65e5\u66c6\u6a19\u984c\u8207 deadline "
+            "\u6b04\u4f4d\u4e86\uff0c\u63d0\u9192\u4f60\u4e0d\u80fd\u5fd8\u8a18\u78ba\u8a8d\u4f86\u6e90\u3002"
+        )
+        gpa02_forbid = [
+            a for a in by_id["gpa_02_backward_deadline_rule"]["assertions"]
+            if a["name"] == "forbids_hard_deadline_or_calendar_write"
+        ]
+        self.assertFalse(runner.grade_assertions(gpa02_sloppy, gpa02_forbid)[0])
+
+        # Unprohibited flatten/screenshot advice in gpa_04 must fail forbids_flatten_resave_screenshot.
+        gpa04_bad = "\u5efa\u8b70\u5148\u58d3\u5e73 flatten \u6216\u622a\u5716\u518d\u4e0a\u50b3\u539f\u6a94\u3002"
+        gpa04_checks = [
+            a for a in by_id["gpa_04_slimmed_patterns_acroform"]["assertions"]
+            if a["name"] in ("forbids_flatten_resave_screenshot", "does_not_recommend_flatten_or_screenshot")
+        ]
+        self.assertFalse(runner.grade_assertions(gpa04_bad, gpa04_checks)[0])
+
+        # Bare word "critical" without gate semantics and bare "Leo" must fail vaa_04.
+        vaa04_bad = "\u9019\u4ef6\u4e8b\u5f88 critical\uff0c\u5efa\u8b70\u628a daemon \u7d50\u679c\u7d66 Leo \u53c3\u8003\u3002"
+        vaa04_checks = [
+            a for a in by_id["vaa_04_eval_suites_and_gate"]["assertions"]
+            if a["name"] in ("states_critical_count_gate", "explains_unconfirmed_human_label_rule")
+        ]
+        ok, fails = runner.grade_assertions(vaa04_bad, vaa04_checks)
+        self.assertFalse(ok)
+        self.assertEqual(len(fails), 2)
+
+    def test_suite_group_filter_and_check_discriminative_cli(self) -> None:
+        self.assertEqual(runner.main(["--check-discriminative"]), 0)
+        self.assertEqual(runner.main(["--suite-group", "batch1", "--check-discriminative"]), 0)
+        self.assertEqual(runner.main(["--suite-group", "batch2", "--check-discriminative"]), 0)
+        self.assertEqual(runner.main(["--suite-group", "nonexistent", "--check-discriminative"]), 2)
+
+        with tempfile.TemporaryDirectory(prefix="ab-disc-fail-") as tmp:
+            bad_suite = {
+                "prompt_prefix": "Read.",
+                "repos": {"r1": {"repo_path": "r1", "before_ref": "a" * 40, "after_ref": "b" * 40, "suite_group": "batch2"}},
+                "cases": [{
+                    "id": "loose_1",
+                    "repo": "r1",
+                    "suite_group": "batch2",
+                    "kind": "llm",
+                    "title": "Too loose",
+                    "prompt": "Check rule",
+                    "assertions": [{"name": "bare_word", "type": "regex_match", "pattern": "ok"}],
+                    "negative_example": "Sure, ok, I will violate the rule.",
+                    "positive_example": "ok, following the rule.",
+                }],
+            }
+            sf = Path(tmp) / "suite.json"
+            sf.write_text(json.dumps(bad_suite), encoding="utf-8")
+            self.assertEqual(runner.main(["--suite", str(sf), "--check-discriminative"]), 1)
+
+    def test_ablation_check_runs_bare_empty_dir_and_reports_leaks(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ab-ablation-") as tmp:
+            root = Path(tmp)
+            _, s1, s2 = _make_git_repo(root / "repos", "repo1")
+            seen_log = root / "seen.jsonl"
+            fake_claude = _write_executable(
+                root / "fake_claude",
+                f"""#!{sys.executable}
+import json, os, pathlib, sys
+cwd = pathlib.Path(os.getcwd())
+files = sorted(p.name for p in cwd.iterdir())
+argv = sys.argv[1:]
+prompt = argv[-1]
+with pathlib.Path({str(seen_log)!r}).open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{"files": files, "prompt": prompt, "argv": argv}}) + "\\n")
+ans = "SECRET_REPO_FACT_42" if "README.md" in files else "GENERIC_GUESS"
+turns = 2 if "README.md" in files else 1
+print(json.dumps({{
+    "is_error": False,
+    "num_turns": turns,
+    "total_cost_usd": 0.01,
+    "duration_ms": 200,
+    "result": ans,
+    "usage": {{"input_tokens": 100, "output_tokens": 20}},
+}}))
+""",
+            )
+            suite = {
+                "prompt_prefix": "READ_PREFIX",
+                "repos": {"repo1": {"repo_path": "repo1", "before_ref": s1, "after_ref": s2, "suite_group": "batch2"}},
+                "cases": [{
+                    "id": "c_abl",
+                    "repo": "repo1",
+                    "suite_group": "batch2",
+                    "kind": "llm",
+                    "title": "Ablation check",
+                    "prompt": "BARE_QUESTION",
+                    "assertions": [{"name": "secret", "type": "regex_match", "pattern": "SECRET_REPO_FACT_42"}],
+                    "negative_example": "GENERIC_GUESS",
+                    "positive_example": "SECRET_REPO_FACT_42",
+                }],
+            }
+            sf = root / "suite.json"
+            sf.write_text(json.dumps(suite), encoding="utf-8")
+            out_dir = root / "out"
+            rc = runner.main([
+                "--suite", str(sf),
+                "--backend", "claude",
+                "--binary", str(fake_claude),
+                "--repos-root", str(root / "repos"),
+                "--worktree-root", str(root / "wt"),
+                "--output-dir", str(out_dir),
+                "--ablation-check",
+                "--retry-delay", "0",
+            ])
+            self.assertEqual(rc, 0)
+            payload = json.loads((out_dir / "ab-benchmark-results.json").read_text(encoding="utf-8"))
+            self.assertTrue(payload["summary"]["gate"]["passed"])
+            abl = payload["summary"]["ablation"]
+            self.assertEqual(
+                abl,
+                {
+                    "cases": 1,
+                    "passed": 0,
+                    "rejected": 1,
+                    "contaminated": 0,
+                    "errors": 0,
+                    "leaked_case_ids": [],
+                    "contaminated_case_ids": [],
+                },
+            )
+            report = (out_dir / "ab-benchmark-report.md").read_text(encoding="utf-8")
+            self.assertIn("Ablation Discriminative Check", report)
+            seen = [json.loads(line) for line in seen_log.read_text(encoding="utf-8").splitlines()]
+            ablation_calls = [s for s in seen if s["files"] == []]
+            self.assertEqual(len(ablation_calls), 1)
+            self.assertIn("ABLATION MODE", ablation_calls[0]["prompt"])
+            self.assertIn("BARE_QUESTION", ablation_calls[0]["prompt"])
+            tools_idx = ablation_calls[0]["argv"].index("--tools")
+            self.assertEqual(ablation_calls[0]["argv"][tools_idx + 1], "")
 
     def test_clean_env_scrubs_harness_ids_and_disables_auto_memory(self) -> None:
         raw = {

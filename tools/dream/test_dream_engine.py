@@ -183,8 +183,8 @@ class TestDreamEngine(unittest.TestCase):
         self.assertEqual(zero_argv[:2], ["dream", "--dir"])
         self.assertEqual(Path(zero_argv[2]).resolve(), root.resolve())
 
-        # install-launchd.sh wires com.<instance>.dream plist directly to `bin/paf dream --dir`
-        # and preserves com.<instance>.weekly pointing at scripts/weekly-routine.sh.
+        # install-launchd.sh wires ONLY com.<instance>.dream plist to `bin/paf dream --dir`
+        # and never creates retired com.<instance>.weekly.plist.
         write_executable(fake_bin / "launchctl", "#!/bin/bash\nexit 0\n")
         inst_env = dict(hermetic_env)
         inst_env["PATH"] = f"{fake_bin}:{inst_env.get('PATH', '')}"
@@ -214,9 +214,7 @@ class TestDreamEngine(unittest.TestCase):
         self.assertIn("DRY_RUN_DREAM: instance=demo-c", r_plist_exec.stdout)
 
         weekly_plist = fake_home / "Library" / "LaunchAgents" / f"com.{root.name}.weekly.plist"
-        self.assertTrue(weekly_plist.is_file())
-        weekly_args = plistlib.loads(weekly_plist.read_bytes())["ProgramArguments"]
-        self.assertEqual(Path(weekly_args[0]).resolve(), (root / "scripts" / "weekly-routine.sh").resolve())
+        self.assertFalse(weekly_plist.exists())
 
     def test_full_pipeline_json_envelope_prose_safety_post_hooks_and_throttle(self) -> None:
         reconcile_script = self.tmp / "reconcile.py"
