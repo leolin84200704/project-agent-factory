@@ -40,6 +40,12 @@ SCRUB_ENV_EXACT = {
     "PAF_SESSION_ID",
 }
 
+ABLATION_PROMPT_PREFIX = (
+    "ABLATION MODE (NO TOOLS / NO FILES): Do NOT call any tools, do NOT read any local files "
+    "or repositories, and do NOT run any shell or MCP commands. Answer directly from general "
+    "knowledge only, concisely in Traditional Chinese."
+)
+
 FENCED_BLOCK_RE = re.compile(r"```([^\r\n`]*)\r?\n(.*?)```", re.DOTALL)
 TRANSIENT_ERROR_RE = re.compile(
     r"\b(?:403|429|500|502|503|504|529)\b|PERMISSION_DENIED|overloaded|unavailable|"
@@ -168,6 +174,57 @@ def grade_assertions(text: str, assertions: list[dict[str, Any]]) -> tuple[bool,
         else:
             failures.append(f"{name}: unsupported assertion type '{kind}'")
     return (len(failures) == 0), failures
+
+
+def validate_suite_discriminative(
+    suite: dict[str, Any],
+    cases: list[dict[str, Any]] | None = None,
+    *,
+    require_positive: bool = False,
+) -> tuple[bool, list[str], dict[str, int]]:
+    """Verify every LLM case rejects its negative_example and accepts its positive_example."""
+    target_cases = suite.get("cases", []) if cases is None else cases
+    failures: list[str] = []
+    llm_cases = 0
+    negatives_rejected = 0
+    positives_accepted = 0
+
+    for case in target_cases:
+        if case.get("kind") != "llm":
+            continue
+        llm_cases += 1
+        cid = str(case.get("id") or "unknown")
+        assertions = case.get("assertions") or []
+
+        neg = case.get("negative_example")
+        if not isinstance(neg, str) or not neg.strip():
+            failures.append(f"{cid}: missing non-empty negative_example")
+        else:
+            neg_passed, _ = grade_assertions(neg, assertions)
+            if neg_passed:
+                failures.append(
+                    f"{cid}: negative_example unexpectedly passed all assertions (loose regex)"
+                )
+            else:
+                negatives_rejected += 1
+
+        if "positive_example" in case or require_positive:
+            pos = case.get("positive_example")
+            if not isinstance(pos, str) or not pos.strip():
+                failures.append(f"{cid}: missing non-empty positive_example")
+            else:
+                pos_passed, pos_fails = grade_assertions(pos, assertions)
+                if not pos_passed:
+                    failures.append(f"{cid}: positive_example failed: {'; '.join(pos_fails)}")
+                else:
+                    positives_accepted += 1
+
+    stats = {
+        "llm_cases": llm_cases,
+        "negatives_rejected": negatives_rejected,
+        "positives_accepted": positives_accepted,
+    }
+    return (len(failures) == 0), failures, stats
 
 
 def parse_claude_json_output(stdout: str) -> dict[str, Any]:
@@ -411,11 +468,12 @@ def run_llm_case(
     retry_delay_sec: float = 5.0,
 ) -> RunResult:
     """Execute one LLM benchmark case inside an isolated detached worktree."""
-    full_prompt = f"{prompt_prefix}\n\n{case['prompt']}"
+    full_prompt = f"{prompt_prefix}\n\n{case['prompt']}" if prompt_prefix.strip() else str(case["prompt"])
     env = build_clean_env(backend)
 
     if backend == "claude":
         # --strict-mcp-config + empty --mcp-config prevents loading unrelated user MCP tool schemas.
+        is_ablation = arm == "ablation"
         cmd = [
             binary,
             "-p",
@@ -431,16 +489,18 @@ def run_llm_case(
             "--mcp-config",
             '{"mcpServers":{}}',
             "--tools",
-            "Read,Glob,Grep",
-            "--allowedTools",
-            "Read,Glob,Grep",
+            "" if is_ablation else "Read,Glob,Grep",
+        ]
+        if not is_ablation:
+            cmd.extend(["--allowedTools", "Read,Glob,Grep"])
+        cmd.extend([
             "--permission-mode",
             "dontAsk",
             "--settings",
             _claude_readonly_settings(),
             "--no-session-persistence",
             full_prompt,
-        ]
+        ])
     elif backend == "agy":
         cmd = [
             binary,
@@ -662,7 +722,11 @@ def summarize_results(
     """Compute per-repo/overall metrics, regressions, execution errors, and fail-closed gate verdict."""
     by_pair: dict[str, dict[str, RunResult]] = {}
     repos_order: list[str] = []
+    ablation_runs: list[RunResult] = []
     for res in results:
+        if res.arm == "ablation":
+            ablation_runs.append(res)
+            continue
         by_pair.setdefault(res.case_id, {})[res.arm] = res
         if res.repo not in repos_order:
             repos_order.append(res.repo)
@@ -787,6 +851,20 @@ def summarize_results(
         "both_failed": len(both_failed),
         "missing_arms": len(missing_arms),
     }
+    ablation_summary: dict[str, Any] | None = None
+    if ablation_runs:
+        leaked = [r.case_id for r in ablation_runs if r.passed and r.tool_calls == 0]
+        contaminated = [r.case_id for r in ablation_runs if r.tool_calls > 0]
+        ablation_summary = {
+            "cases": len(ablation_runs),
+            "passed": len(leaked),
+            "rejected": sum(1 for r in ablation_runs if not r.passed and not r.error and r.tool_calls == 0),
+            "contaminated": len(contaminated),
+            "errors": sum(1 for r in ablation_runs if bool(r.error)),
+            "leaked_case_ids": leaked,
+            "contaminated_case_ids": contaminated,
+        }
+
     return {
         "gate": gate,
         "overall": overall,
@@ -795,6 +873,7 @@ def summarize_results(
         "improvements": improvements,
         "both_failed": both_failed,
         "missing_arms": missing_arms,
+        "ablation": ablation_summary,
     }
 
 
@@ -871,6 +950,23 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
                 lines.append(f"  - Previously failed: `{reason}`")
         lines.append("")
 
+    ablation = summary.get("ablation")
+    if ablation:
+        lines.extend([
+            "## Ablation Discriminative Check (No Repo Context)",
+            "",
+            f"- Bare-model runs without repo files: `{ablation['rejected']}/{ablation['cases']}` rejected, "
+            f"`{ablation['passed']}` leaked, `{ablation.get('contaminated', 0)}` tool-contaminated, "
+            f"`{ablation['errors']}` errors.",
+        ])
+        if ablation["leaked_case_ids"]:
+            lines.append(f"- Leaked cases (passed without repo context): `{', '.join(ablation['leaked_case_ids'])}`")
+        if ablation.get("contaminated_case_ids"):
+            lines.append(
+                f"- Tool-contaminated ablation runs (invoked tools): `{', '.join(ablation['contaminated_case_ids'])}`"
+            )
+        lines.append("")
+
     lines.extend([
         "## Per-Repo & Overall Summary",
         "",
@@ -920,6 +1016,8 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
     by_case: dict[str, dict[str, dict[str, Any]]] = {}
     case_order: list[str] = []
     for row in payload["runs"]:
+        if row.get("arm") == "ablation":
+            continue
         cid = row["case_id"]
         if cid not in by_case:
             case_order.append(cid)
@@ -968,6 +1066,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--repos-root", type=Path, default=None)
     parser.add_argument("--repos", nargs="*", default=None)
     parser.add_argument("--cases", nargs="*", default=None)
+    parser.add_argument("--suite-group", nargs="*", default=None)
+    parser.add_argument("--check-discriminative", action="store_true")
+    parser.add_argument("--ablation-check", action="store_true")
     parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--results-json", type=Path, default=None)
     parser.add_argument("--report-md", type=Path, default=None)
@@ -977,8 +1078,47 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _case_suite_group(case: dict[str, Any], repos_cfg: dict[str, dict[str, Any]]) -> str:
+    grp = case.get("suite_group")
+    if isinstance(grp, str) and grp.strip():
+        return grp.strip()
+    repo_cfg = repos_cfg.get(str(case.get("repo") or ""), {})
+    rgrp = repo_cfg.get("suite_group")
+    return rgrp.strip() if isinstance(rgrp, str) else ""
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    suite = json.loads(args.suite.read_text(encoding="utf-8"))
+
+    all_cases = suite["cases"]
+    selected_repos = set(args.repos) if args.repos else None
+    selected_cases = set(args.cases) if args.cases else None
+    selected_groups = set(args.suite_group) if args.suite_group else None
+    cases = [
+        c
+        for c in all_cases
+        if (not selected_repos or c["repo"] in selected_repos)
+        and (not selected_cases or c["id"] in selected_cases)
+        and (not selected_groups or _case_suite_group(c, suite["repos"]) in selected_groups)
+    ]
+    if not cases:
+        print("No cases matched filter.", file=sys.stderr)
+        return 2
+
+    if args.check_discriminative:
+        ok, failures, stats = validate_suite_discriminative(suite, cases)
+        if not ok:
+            print(f"Discriminative gate FAIL ({len(failures)} issue(s)):", file=sys.stderr)
+            for item in failures:
+                print(f"  - {item}", file=sys.stderr)
+            return 1
+        print(
+            f"Discriminative gate PASS: {stats['negatives_rejected']}/{stats['llm_cases']} "
+            f"negatives rejected, {stats['positives_accepted']}/{stats['llm_cases']} positives accepted."
+        )
+        return 0
+
     results_json = args.results_json
     report_md = args.report_md
     if args.output_dir is not None:
@@ -988,26 +1128,13 @@ def main(argv: list[str] | None = None) -> int:
         print("Specify --output-dir or both --results-json and --report-md.", file=sys.stderr)
         return 2
 
-    suite = json.loads(args.suite.read_text(encoding="utf-8"))
     backend = args.backend
     model = args.model or ("opus" if backend == "claude" else "gemini-3.8-flash-high")
     effort = args.effort if args.effort else ("medium" if backend == "claude" else "")
     binary = args.binary or shutil.which(backend) or backend
-    workers = args.workers if args.workers > 0 else (4 if backend == "claude" else 2)
+    # Concurrent agy runs contend on the shared agy CLI server and hit timeouts; serialize by default.
+    workers = args.workers if args.workers > 0 else (4 if backend == "claude" else 1)
     repos_root = default_repos_root() if args.repos_root is None else args.repos_root.expanduser().resolve()
-
-    all_cases = suite["cases"]
-    selected_repos = set(args.repos) if args.repos else None
-    selected_cases = set(args.cases) if args.cases else None
-    cases = [
-        c
-        for c in all_cases
-        if (not selected_repos or c["repo"] in selected_repos)
-        and (not selected_cases or c["id"] in selected_cases)
-    ]
-    if not cases:
-        print("No cases matched filter.", file=sys.stderr)
-        return 2
 
     active_repos = {c["repo"] for c in cases}
     try:
@@ -1022,42 +1149,65 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
+    ablation_dir: Path | None = None
+    if args.ablation_check:
+        ablation_dir = run_root / "_ablation_empty"
+        ablation_dir.mkdir(parents=True, exist_ok=True)
+
     worktree_locks = {key: threading.Lock() for key in paths}
     results: list[RunResult] = []
     try:
         tasks: list[tuple[dict[str, Any], str]] = [
             (case, arm) for case in cases for arm in ("before", "after")
         ]
+        if args.ablation_check:
+            tasks.extend((case, "ablation") for case in cases if case["kind"] == "llm")
 
         def _execute(case: dict[str, Any], arm: str) -> RunResult:
             repo_name = case["repo"]
-            wt = paths[(repo_name, arm)]
-            sha = shas[(repo_name, arm)]
-            with worktree_locks[(repo_name, arm)]:
-                if case["kind"] == "command":
-                    repo_path = resolve_repo_path(str(suite["repos"][repo_name]["repo_path"]), repos_root)
-                    res = run_command_case(
-                        case=case,
-                        repo_path=repo_path,
-                        arm=arm,
-                        sha=sha,
-                        worktree=wt,
-                        timeout_sec=args.timeout,
-                    )
-                else:
-                    res = run_llm_case(
-                        case=case,
-                        prompt_prefix=suite["prompt_prefix"],
-                        arm=arm,
-                        sha=sha,
-                        worktree=wt,
-                        backend=backend,
-                        model=model,
-                        effort=effort,
-                        timeout_sec=args.timeout,
-                        binary=binary,
-                        retry_delay_sec=args.retry_delay,
-                    )
+            if arm == "ablation":
+                assert ablation_dir is not None
+                res = run_llm_case(
+                    case=case,
+                    prompt_prefix=ABLATION_PROMPT_PREFIX,
+                    arm="ablation",
+                    sha="ablation",
+                    worktree=ablation_dir,
+                    backend=backend,
+                    model=model,
+                    effort=effort,
+                    timeout_sec=args.timeout,
+                    binary=binary,
+                    retry_delay_sec=args.retry_delay,
+                )
+            else:
+                wt = paths[(repo_name, arm)]
+                sha = shas[(repo_name, arm)]
+                with worktree_locks[(repo_name, arm)]:
+                    if case["kind"] == "command":
+                        repo_path = resolve_repo_path(str(suite["repos"][repo_name]["repo_path"]), repos_root)
+                        res = run_command_case(
+                            case=case,
+                            repo_path=repo_path,
+                            arm=arm,
+                            sha=sha,
+                            worktree=wt,
+                            timeout_sec=args.timeout,
+                        )
+                    else:
+                        res = run_llm_case(
+                            case=case,
+                            prompt_prefix=suite["prompt_prefix"],
+                            arm=arm,
+                            sha=sha,
+                            worktree=wt,
+                            backend=backend,
+                            model=model,
+                            effort=effort,
+                            timeout_sec=args.timeout,
+                            binary=binary,
+                            retry_delay_sec=args.retry_delay,
+                        )
             status_tag = "PASS" if res.passed else "FAIL"
             print(
                 f"[{status_tag}] {res.case_id} ({res.arm}@{res.sha}) "
@@ -1075,7 +1225,7 @@ def main(argv: list[str] | None = None) -> int:
         cleanup_worktrees(created, run_root)
 
     case_idx = {c["id"]: idx for idx, c in enumerate(cases)}
-    arm_idx = {"before": 0, "after": 1}
+    arm_idx = {"before": 0, "after": 1, "ablation": 2}
     results.sort(key=lambda r: (case_idx.get(r.case_id, 999), arm_idx.get(r.arm, 9)))
 
     summary = summarize_results(results, allow_both_failed=args.allow_both_failed)
