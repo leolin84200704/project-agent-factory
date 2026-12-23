@@ -390,27 +390,30 @@ def find_duplicate_open_pr(
         source_match = PR_BODY_SOURCE_RE.search(open_body)
         open_sources = _extract_source_artifacts(source_match.group(1) if source_match else "")
 
+        shared_slug = prop_slug_tokens & open_slug_tokens
+        min_slug_len = min(len(prop_slug_tokens), len(open_slug_tokens)) if (prop_slug_tokens and open_slug_tokens) else 0
+        slug_overlap = (len(shared_slug) / min_slug_len) if min_slug_len else 0.0
+        seq_ratio = difflib.SequenceMatcher(None, prop_slug, open_slug).ratio()
+        shared_all = prop_title_tokens & open_all_tokens
+        jaccard_all = (
+            len(shared_all) / len(prop_title_tokens | open_all_tokens)
+            if (prop_title_tokens and open_all_tokens)
+            else 0.0
+        )
+        shared_sources = prop_sources & open_sources
+
         reason = ""
         if prop_slug == open_slug or (prop_slug_tokens and prop_slug_tokens == open_slug_tokens):
             reason = f"normalized_slug_match ({open_slug})"
-        elif prop_target != "new" and open_target == prop_target:
-            reason = f"target_file_match ({proposal['target']})"
-        else:
-            shared_slug = prop_slug_tokens & open_slug_tokens
-            min_slug_len = min(len(prop_slug_tokens), len(open_slug_tokens)) if (prop_slug_tokens and open_slug_tokens) else 0
-            slug_overlap = (len(shared_slug) / min_slug_len) if min_slug_len else 0.0
-            seq_ratio = difflib.SequenceMatcher(None, prop_slug, open_slug).ratio()
-            shared_all = prop_title_tokens & open_all_tokens
-            jaccard_all = (
-                len(shared_all) / len(prop_title_tokens | open_all_tokens)
-                if (prop_title_tokens and open_all_tokens)
-                else 0.0
-            )
-            if (len(shared_slug) >= 2 and slug_overlap >= 0.5) or seq_ratio >= 0.72 or (len(shared_all) >= 3 and jaccard_all >= 0.35):
-                reason = f"title_or_slug_similarity ({open_slug})"
-            elif prop_sources and open_sources and (prop_sources & open_sources) and shared_all:
-                shared_src = sorted(prop_sources & open_sources)[0]
-                reason = f"same_source_artifact ({shared_src})"
+        elif (len(shared_slug) >= 2 and slug_overlap >= 0.5) or seq_ratio >= 0.72 or (len(shared_all) >= 3 and jaccard_all >= 0.35):
+            reason = f"title_or_slug_similarity ({open_slug})"
+        elif shared_sources and shared_all:
+            shared_src = sorted(shared_sources)[0]
+            reason = f"same_source_artifact ({shared_src})"
+        elif prop_target != "new" and open_target == prop_target and (
+            len(shared_all) >= 2 or seq_ratio >= 0.55 or bool(shared_sources)
+        ):
+            reason = f"same_target_with_topic_overlap ({proposal['target']})"
 
         if reason:
             return {
@@ -433,7 +436,7 @@ def _list_open_instance_prs(factory_dir: Path, gh_bin: str) -> list[dict[str, An
                 "--state",
                 "open",
                 "--limit",
-                "100",
+                "200",
                 "--json",
                 "number,title,headRefName,body,url",
             ],
@@ -672,6 +675,30 @@ def queue_to_outbox(
     return dest
 
 
+def record_deduped_proposal(
+    outbox_dir: Path,
+    proposal: dict[str, Any],
+    *,
+    today: dt.date,
+    duplicate_info: dict[str, Any],
+) -> Path:
+    """Persist deduplicated proposal content under `<outbox_dir>/deduped/` so nothing is silently lost."""
+    dedup_dir = outbox_dir.expanduser().resolve() / "deduped"
+    dedup_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"{today.isoformat()}-{proposal['instance']}-{proposal['slug']}"
+    dest = dedup_dir / f"{stem}.md"
+    if dest.exists():
+        stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        dest = dedup_dir / f"{stem}-{stamp}.md"
+    header = (
+        f"<!-- deduped_against_pr: #{duplicate_info.get('existing_pr')} "
+        f"url={duplicate_info.get('pr_url') or ''} "
+        f"reason={duplicate_info.get('duplicate_reason') or ''} -->\n"
+    )
+    dest.write_text(header + render_inbox_markdown(proposal), encoding="utf-8")
+    return dest
+
+
 def _quarantine_outbox_item(item_path: Path, reason: str) -> Path:
     q_dir = item_path.parent / "quarantine"
     q_dir.mkdir(parents=True, exist_ok=True)
@@ -731,6 +758,10 @@ def flush_outbox(
                 gh_bin=gh_bin,
                 push_timeout_sec=push_timeout_sec,
             )
+            if res.get("status") == "duplicate_open_pr":
+                res["dedup_record"] = str(
+                    record_deduped_proposal(outbox_dir, proposal, today=item_date, duplicate_info=res)
+                )
             item_path.unlink()
             flushed.append({"file": item_path.name, **res})
         except (ValueError, KeyError, TypeError, ValidationError) as exc:
@@ -859,11 +890,15 @@ def main(argv: list[str] | None = None) -> int:
             gh_bin=args.gh_bin,
             push_timeout_sec=args.push_timeout_sec,
         )
+        if res.get("status") == "duplicate_open_pr":
+            res["dedup_record"] = str(
+                record_deduped_proposal(args.outbox_dir, proposal, today=today, duplicate_info=res)
+            )
         if args.as_json:
             print(json.dumps(res, indent=2))
         elif res.get("status") == "duplicate_open_pr":
             ref = res.get("pr_url") or f"PR #{res.get('existing_pr')}" or res["branch"]
-            print(f"LESSON_PR_ALREADY_OPEN: {ref} ({res.get('duplicate_reason')})")
+            print(f"LESSON_PR_ALREADY_OPEN: {ref} ({res.get('duplicate_reason')}; saved={res.get('dedup_record')})")
         else:
             print(f"LESSON_PR_OPENED: {res['pr_url'] or res['branch']} ({res['inbox_file']})")
         return 0

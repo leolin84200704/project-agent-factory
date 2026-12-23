@@ -115,16 +115,25 @@ class JudgeConfig:
     binary: str
 
 
+_HELPER_LOAD_LOCK = threading.Lock()
+
+
 def _load_helper_module(name: str, path: Path) -> Any:
-    if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Cannot load module {name} from {path}")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    with _HELPER_LOAD_LOCK:
+        existing = sys.modules.get(name)
+        if existing is not None:
+            return existing
+        spec = importlib.util.spec_from_file_location(name, path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"Cannot load module {name} from {path}")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except BaseException:
+            sys.modules.pop(name, None)
+            raise
+        return mod
 
 
 def _model_router() -> Any:
@@ -370,11 +379,39 @@ def _extract_judge_json(stdout: str) -> dict[str, Any] | None:
 
 
 def _agy_judge_settings() -> str:
+    deny: list[str] = []
     pw = _paf_watcher()
     if pw is not None and hasattr(pw, "_agy_confinement_settings"):
-        return str(pw._agy_confinement_settings(None, allow_write=True))
+        try:
+            base = json.loads(str(pw._agy_confinement_settings(None, allow_write=False)))
+            for rule in (base.get("permissions") or {}).get("deny") or []:
+                if isinstance(rule, str) and rule not in deny:
+                    deny.append(rule)
+        except Exception:
+            pass
+    # Tool-less judge confinement in agy permission schema: deny all file/shell/web/MCP/subagent tools
+    # unconditionally plus explicit private-repo paths (raw + resolved).
+    tool_denies = [
+        "read_file(*)",
+        "write_file(*)",
+        "edit_file(*)",
+        "run_command(*)",
+        "search_web(*)",
+        "invoke_subagent(*)",
+        "call_mcp_tool(*)",
+        "read_resource(*)",
+        "list_resources(*)",
+    ]
     seg = FORBIDDEN_PATH_SEGMENT
-    deny = [f"Read(**/{seg}/**)", f"Grep(**/{seg}/**)", f"Glob(**/{seg}/**)"]
+    home = Path.home()
+    for base_dir in (home / "personal_project", home / "src"):
+        cand = base_dir / seg
+        for p in (str(cand), str(cand.resolve()) if cand.exists() else str(cand)):
+            tool_denies.append(f"read_file({p}/**)")
+            tool_denies.append(f"list_directory({p})")
+    for rule in tool_denies:
+        if rule not in deny:
+            deny.append(rule)
     return json.dumps({"permissions": {"deny": deny}}, separators=(",", ":"))
 
 
@@ -428,12 +465,13 @@ def run_semantic_judge(
     env = build_clean_env(judge_cfg.backend)
 
     if judge_cfg.backend == "agy":
+        # Omit `--json-schema` on agy because this CLI build stalls on additionalProperties schemas
+        # during short tool-less turns; `_extract_judge_json` strictly validates the JSON contract
+        # from `envelope["response"]` and fails closed on any schema violation.
         cmd = [
             judge_cfg.binary,
             "--output-format",
             "json",
-            "--json-schema",
-            schema_str,
             "--disable-slash-commands",
             "--sandbox",
             "--settings",
@@ -441,7 +479,7 @@ def run_semantic_judge(
             "--model",
             judge_cfg.model,
         ]
-        if judge_cfg.effort:
+        if judge_cfg.effort and not judge_cfg.model.endswith(f"-{judge_cfg.effort}"):
             cmd.extend(["--effort", judge_cfg.effort])
         cmd.append(f"-p={judge_prompt}")
     elif judge_cfg.backend == "claude":
@@ -1576,6 +1614,7 @@ def main(argv: list[str] | None = None) -> int:
     binary = args.binary or shutil.which(backend) or backend
     judge_cfg: JudgeConfig | None = None
     if args.judge:
+        _paf_watcher()
         judge_cfg = resolve_judge_config(
             runner_backend=backend,
             runner_family=runner_family,

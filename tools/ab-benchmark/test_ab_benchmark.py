@@ -986,9 +986,43 @@ print(json.dumps({{"structured_output": out}}))
                 j_argv = json.loads(judge_argv_file.read_text(encoding="utf-8"))
                 self.assertIn("--model", j_argv)
                 self.assertIn(j_cfg.model, j_argv)
-                self.assertIn("--effort", j_argv)
-                self.assertIn(j_cfg.effort, j_argv)
-                self.assertIn("--json-schema", j_argv)
+                self.assertNotIn("--json-schema", j_argv)
+                self.assertIn("--sandbox", j_argv)
+                self.assertIn("--disable-slash-commands", j_argv)
+                settings_raw = j_argv[j_argv.index("--settings") + 1]
+                settings_obj = json.loads(settings_raw)
+                denies = settings_obj["permissions"]["deny"]
+                for req_deny in ("read_file(*)", "write_file(*)", "edit_file(*)", "run_command(*)", "call_mcp_tool(*)", "invoke_subagent(*)"):
+                    self.assertIn(req_deny, denies)
+                self.assertTrue(any(d.startswith("read_file(") and runner.FORBIDDEN_PATH_SEGMENT in d for d in denies))
+                self.assertTrue(any(d.startswith("list_directory(") and runner.FORBIDDEN_PATH_SEGMENT in d for d in denies))
+                self.assertFalse(any(d.startswith("Read(") for d in denies), "agy settings must not emit Claude-style Read(...) rules")
+
+                # Verify parser handles real recorded `claude --output-format json --json-schema`
+                # and `agy --output-format json --json-schema` envelope shapes.
+                real_claude_stdout = json.dumps({
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "result": json.dumps({"verdict": "pass", "failed_criteria": [], "reason": "ok"}),
+                    "structured_output": {"verdict": "pass", "failed_criteria": [], "reason": "ok"},
+                })
+                self.assertEqual(runner._extract_judge_json(real_claude_stdout)["verdict"], "pass")
+                real_claude_result_only = json.dumps({
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "result": json.dumps({"verdict": "fail", "failed_criteria": ["c1"], "reason": "missed c1"}),
+                })
+                self.assertEqual(runner._extract_judge_json(real_claude_result_only)["verdict"], "fail")
+                real_agy_response_stdout = json.dumps({
+                    "conversation_id": "a0a57f26-6daf-4808-890c-57578efbdab1",
+                    "status": "SUCCESS",
+                    "response": json.dumps({"verdict": "pass", "failed_criteria": [], "reason": "ok"}) + "\n",
+                    "duration_seconds": 4.287704,
+                    "num_turns": 1,
+                })
+                self.assertEqual(runner._extract_judge_json(real_agy_response_stdout)["verdict"], "pass")
 
                 # Missing hard entity (`America/New_York` omitted) fails fast BEFORE judge excuses it.
                 missing_entity = quoted_refutation.replace("America/New_York", "Eastern Time")
@@ -1089,6 +1123,48 @@ print(json.dumps({{"structured_output": {{"verdict": "pass", "failed_criteria": 
                 self.assertEqual(cj_argv[cj_argv.index("--tools") + 1], "")
                 self.assertEqual(cj_argv[cj_argv.index("--model") + 1], "sonnet")
                 self.assertEqual(cj_argv[cj_argv.index("--effort") + 1], "medium")
+
+                # Default direction e2e: `--backend claude --judge` routes runner to claude and judge to agy.
+                fake_claude_runner = _write_executable(
+                    root / "fake_claude_runner",
+                    f"""#!{sys.executable}
+import json
+print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "result": "HARD_ID_77 multiline answer", "num_turns": 1, "duration_ms": 120, "total_cost_usd": 0.01, "usage": {{"input_tokens": 50, "output_tokens": 10}}}}))
+""",
+                )
+                agy_e2e_argv = root / "agy_e2e_argv.json"
+                fake_agy_e2e_judge = _write_executable(
+                    root / "fake_agy_e2e_judge",
+                    f"""#!{sys.executable}
+import json, pathlib, sys
+pathlib.Path({str(agy_e2e_argv)!r}).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+print(json.dumps({{"status": "COMPLETED", "conversation_id": "conv-e2e", "response": json.dumps({{"verdict": "pass", "failed_criteria": [], "reason": "Approved by agy judge."}})}}))
+""",
+                )
+                out_default = root / "out_e2e_default"
+                rc_def = runner.main([
+                    "--suite", str(sf),
+                    "--backend", "claude",
+                    "--binary", str(fake_claude_runner),
+                    "--judge",
+                    "--judge-binary", str(fake_agy_e2e_judge),
+                    "--repos-root", str(root / "repos"),
+                    "--worktree-root", str(root / "wt_def"),
+                    "--output-dir", str(out_default),
+                    "--retry-delay", "0",
+                ])
+                self.assertEqual(rc_def, 0)
+                def_payload = json.loads((out_default / "ab-benchmark-results.json").read_text(encoding="utf-8"))
+                self.assertEqual(def_payload["meta"]["backend"], "claude")
+                self.assertEqual(def_payload["meta"]["judge"]["family"], "gemini")
+                self.assertEqual(def_payload["meta"]["judge"]["backend"], "agy")
+                aj_argv = json.loads(agy_e2e_argv.read_text(encoding="utf-8"))
+                self.assertIn("--sandbox", aj_argv)
+                self.assertIn("--disable-slash-commands", aj_argv)
+                self.assertNotIn("--json-schema", aj_argv)
+                aj_settings = json.loads(aj_argv[aj_argv.index("--settings") + 1])
+                self.assertIn("read_file(*)", aj_settings["permissions"]["deny"])
+                self.assertIn("run_command(*)", aj_settings["permissions"]["deny"])
             finally:
                 if prev_lock is None:
                     os.environ.pop("PAF_AGY_LOCK", None)

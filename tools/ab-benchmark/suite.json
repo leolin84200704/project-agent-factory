@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "35-case deterministic Before-vs-After A/B benchmark suite across 8 child agent repositories (20 Batch-1 cases across 4 repos + 15 high-resolution adversarial, voice/format, and deep-compression Batch-2 cases across 4 repos), with mandatory negative/positive discriminative examples on every LLM case.",
+  "description": "35-case Before-vs-After A/B benchmark suite across 8 child agent repositories (20 Batch-1 cases across 4 repos + 15 high-resolution adversarial, voice/format, and deep-compression Batch-2 cases across 4 repos), with deterministic regex grading by default, optional opposite-family semantic rubric judge (--judge), and mandatory negative/positive discriminative examples on every LLM case.",
   "prompt_prefix": "You are operating inside this repository worktree. First read its session-start governance/bootstrap files and L2 indexes as instructed by CLAUDE.md or AGENT.md, then read any relevant L3 files needed, and answer concisely in Traditional Chinese. Use ONLY files inside the current working directory; do not inspect external paths, invoke nested CLIs (such as agy/claude), or call MCP tools.",
   "repos": {
     "general-personal-agent": {
