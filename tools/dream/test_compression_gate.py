@@ -634,6 +634,121 @@ class TestCompressionGate(unittest.TestCase):
         self.assertFalse(res_bloated.passed)
         self.assertTrue(any("retention ratio" in r for r in res_bloated.reasons))
 
+    def test_sanitized_peer_env_hydrates_gemini_api_key_without_leaking(self) -> None:
+        root = self._make_instance()
+        dummy_gate = cg.GateResult(True, 2000, 300, 0.15, 0.25, ["VP-19145"], [], [], [])
+        fake_home = self.tmp / "fake-home"
+        paf_cfg_dir = fake_home / ".config" / "paf"
+        paf_cfg_dir.mkdir(parents=True)
+        env_file = paf_cfg_dir / "env"
+        pwn_marker = self.tmp / "should-not-execute.flag"
+        env_file.write_text(
+            "# comment line\n"
+            f"UNRELATED=$(touch {pwn_marker})\n"
+            'export GEMINI_API_KEY="test-env-file-gemini-token"\n',
+            encoding="utf-8",
+        )
+        absent_key = self.tmp / "absent-gemini.key"
+
+        # (a) When GEMINI_API_KEY is already in env, neither env file nor zsh lookup runs.
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"GEMINI_API_KEY": "already-in-env-token", "PAF_GEMINI_KEY_FILE": str(absent_key)},
+                clear=False,
+            ),
+            mock.patch.object(cg, "_parse_env_file_key") as m_file,
+            mock.patch.object(cg, "_lookup_env_key_from_zsh") as m_zsh,
+        ):
+            env_present = cg._sanitized_peer_env("gemini")
+            self.assertEqual(env_present.get("GEMINI_API_KEY"), "already-in-env-token")
+            m_file.assert_not_called()
+            m_zsh.assert_not_called()
+
+        # (b) When missing from env, ~/.config/paf/env hydrates it without executing shell syntax or zsh.
+        clean_base = {
+            k: v for k, v in os.environ.items()
+            if k not in ("GEMINI_API_KEY", "PAF_ENV_FILE", "PAF_GEMINI_KEY_FILE")
+        }
+        clean_base["PAF_GEMINI_KEY_FILE"] = str(absent_key)
+        with (
+            mock.patch.dict(os.environ, clean_base, clear=True),
+            mock.patch.object(cg.Path, "home", return_value=fake_home),
+            mock.patch.object(cg, "_lookup_env_key_from_zsh") as m_zsh,
+        ):
+            env_from_file = cg._sanitized_peer_env("gemini")
+            self.assertEqual(env_from_file.get("GEMINI_API_KEY"), "test-env-file-gemini-token")
+            self.assertFalse(pwn_marker.exists())
+            m_zsh.assert_not_called()
+
+            # Claude peer never hydrates or retains GEMINI_API_KEY.
+            env_for_claude = cg._sanitized_peer_env("claude")
+            self.assertIsNone(env_for_claude.get("GEMINI_API_KEY"))
+
+        # (c) When absent from env and env file, bounded zsh lookup hydrates cleanly and redacts on error.
+        env_file.unlink()
+        zsh_secret = "test-zsh-hydrated-gemini-token"
+
+        def _fake_zsh_run(cmd, **kwargs):
+            self.assertEqual(cmd[0], "/bin/zsh")
+            self.assertEqual(cmd[1], "-ic")
+            self.assertEqual(kwargs.get("timeout"), cg.DEFAULT_ENV_LOOKUP_TIMEOUT_SEC)
+            self.assertEqual(kwargs.get("stdin"), cg.subprocess.DEVNULL)
+            marker = cmd[2].split("__PAF_ENV_")[1].split("__")[0]
+            full_marker = f"__PAF_ENV_{marker}__"
+            noisy_stdout = f"zshrc banner noise\n{full_marker}{zsh_secret}{full_marker}\n"
+            return cg.subprocess.CompletedProcess(cmd, 0, stdout=noisy_stdout, stderr="")
+
+        with (
+            mock.patch.dict(os.environ, clean_base, clear=True),
+            mock.patch.object(cg.Path, "home", return_value=fake_home),
+            mock.patch.object(cg.os.path, "isfile", return_value=True),
+            mock.patch.object(cg.os, "access", return_value=True),
+            mock.patch.object(cg.subprocess, "run", side_effect=_fake_zsh_run),
+        ):
+            env_from_zsh = cg._sanitized_peer_env("gemini")
+            self.assertEqual(env_from_zsh.get("GEMINI_API_KEY"), zsh_secret)
+
+        # Timeout or invalid key name during zsh fallback degrades safely to unset without raising.
+        with (
+            mock.patch.dict(os.environ, clean_base, clear=True),
+            mock.patch.object(cg.Path, "home", return_value=fake_home),
+            mock.patch.object(cg.os.path, "isfile", return_value=True),
+            mock.patch.object(cg.os, "access", return_value=True),
+            mock.patch.object(
+                cg.subprocess, "run", side_effect=cg.subprocess.TimeoutExpired("/bin/zsh", 5)
+            ),
+        ):
+            env_timeout = cg._sanitized_peer_env("gemini")
+            self.assertNotIn("GEMINI_API_KEY", env_timeout)
+        self.assertEqual(cg._lookup_env_key_from_zsh("BAD;NAME"), "")
+
+        # Verify crashing peer subprocess receives hydrated key in memory and error reason redacts it.
+        leaking_agy = write_executable(
+            self.tmp / "leaking-agy",
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "k = os.environ.get('GEMINI_API_KEY', '')\n"
+            "sys.stderr.write(f'auth error while using key={k}\\n')\n"
+            "sys.exit(1)\n",
+        )
+        with (
+            mock.patch.dict(os.environ, clean_base, clear=True),
+            mock.patch.object(cg.Path, "home", return_value=fake_home),
+            mock.patch.object(cg, "_lookup_env_key_from_zsh", return_value=zsh_secret),
+        ):
+            verdict = cg.verify_dream_with_peer_model(
+                root,
+                diff_text="+VP-19145",
+                hard_entities=["VP-19145"],
+                gate_result=dummy_gate,
+                dream_runner="claude",
+                peer_bin=str(leaking_agy),
+            )
+        self.assertFalse(verdict.approved)
+        self.assertNotIn(zsh_secret, verdict.reason)
+        self.assertIn("[REDACTED]", verdict.reason)
+
 
 if __name__ == "__main__":
     unittest.main()

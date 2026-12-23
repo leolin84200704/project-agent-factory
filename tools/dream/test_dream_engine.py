@@ -131,7 +131,7 @@ class TestDreamEngine(unittest.TestCase):
         self.assertEqual(data["status"], "dry_run")
         self.assertEqual(data["instance"], "demo-c")
         self.assertEqual(data["profile"], "engineering")
-        self.assertEqual(data["model"], "sonnet")
+        self.assertEqual(data["model"], "claude-sonnet-5-6")
         self.assertEqual(data["env_overrides"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
         self.assertIn("--output-format", data["command"])
         self.assertIn("--strict-mcp-config", data["command"])
@@ -294,7 +294,7 @@ class TestDreamEngine(unittest.TestCase):
         # Verify claude received disabled auto-memory, pinned model, strict empty MCP, and Phase 0 output.
         cap = json.loads(captured_args.read_text(encoding="utf-8"))
         self.assertEqual(cap["disable_auto_mem"], "1")
-        self.assertEqual(cap["argv"][cap["argv"].index("--model") + 1], "opus")
+        self.assertEqual(cap["argv"][cap["argv"].index("--model") + 1], "claude-opus-5-6")
         self.assertIn("--strict-mcp-config", cap["argv"])
         self.assertIn("RECONCILED_ITEMS=2", cap["argv"][cap["argv"].index("-p") + 1])
 
@@ -678,6 +678,27 @@ class TestDreamEngine(unittest.TestCase):
         hb_to = json.loads((git_repo / "logs" / ".dream-heartbeat.json").read_text(encoding="utf-8"))
         self.assertEqual(hb_to["status"], "failed")
         self.assertIn("memory_write_lock_timeout", hb_to["error"])
+
+    def test_dream_model_defaults_and_alias_upgrades(self) -> None:
+        dream_engine = _load_dream_engine()
+        self.assertEqual(dream_engine.DEFAULT_DREAM_MODEL, "claude-opus-5-6")
+        self.assertEqual(dream_engine.resolve_dream_model(None), "claude-opus-5-6")
+        self.assertEqual(dream_engine.resolve_dream_model("opus"), "claude-opus-5-6")
+        self.assertEqual(dream_engine.resolve_dream_model("sonnet"), "claude-sonnet-5-6")
+        self.assertEqual(dream_engine.resolve_dream_model("haiku"), "claude-haiku-5-5")
+        self.assertEqual(dream_engine.resolve_dream_model("claude-opus-5"), "claude-opus-5")
+        self.assertEqual(dream_engine.resolve_dream_model("claude-opus-5-6"), "claude-opus-5-6")
+
+        root_default = self._make_instance(style="personal")
+        res_def = self._run_paf_dream("--dir", str(root_default), "--dry-run", "--json")
+        self.assertEqual(res_def.returncode, 0, res_def.stdout + res_def.stderr)
+        self.assertEqual(json.loads(res_def.stdout)["model"], "claude-opus-5-6")
+
+        res_explicit = self._run_paf_dream(
+            "--dir", str(root_default), "--model", "claude-opus-5", "--dry-run", "--json"
+        )
+        self.assertEqual(res_explicit.returncode, 0, res_explicit.stdout + res_explicit.stderr)
+        self.assertEqual(json.loads(res_explicit.stdout)["model"], "claude-opus-5")
 
 
 if __name__ == "__main__":

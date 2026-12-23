@@ -51,8 +51,8 @@ purpose: Define verified facts, the eleven failure classes, and the receipts enf
 | 等級 | 適用情境 | 流程 | 驗證模型（`model_router.py`） |
 |---|---|---|---|
 | `low` | 一般內部低風險查詢 | 本機三欄＋收據，不呼叫第二模型 | 無 |
-| `standard` | 一般對外文字（Slack/Email/Jira/PR）與結論 | 做法 1（審查＋結果一致＋反例） | `trivial`（`sonnet --effort low` / `gemini-4-hydrogen-low`） |
-| `high` | DB 寫入、批次清單、D 類歸屬、F 類全集陳述 | 做法 2（盲測）接做法 1（審查＋反例） | 一般 `standard`（medium）；DB 寫入 `complex`（high / neon-medium） |
+| `standard` | 一般對外文字（Slack/Email/Jira/PR）與結論 | 做法 1（審查＋結果一致＋反例） | `trivial`（`claude-sonnet-5-6 low` / `gemini-4-hydrogen-low`） |
+| `high` | DB 寫入、批次清單、D 類歸屬、F 類全集陳述 | 做法 2（盲測）接做法 1（審查＋反例） | 一般 `standard`（`opus-5-6 low` / `hydrogen-medium`）；DB 寫入 `complex`（`opus-5-6 medium` / `neon-medium`） |
 
 ### 唯讀限制、PHI 與權威來源表
 - **唯讀檢查**：僅允許登記查詢 runner（SQL 限單條 `SELECT/SHOW/DESCRIBE/EXPLAIN/WITH`）、`grep/rg/cat/head/tail/wc/ls/jq`、無 `-exec/-delete` 的 `find`、唯讀 `git/gh/kubectl`；禁止 pipe、redirect、指令串接與替換。

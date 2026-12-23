@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,7 @@ DEFAULT_MAX_RETENTION_RATIO = 0.25
 DEFAULT_MAX_COMPRESS_RETRIES = 2
 DEFAULT_PEER_TIMEOUT_SEC = 300
 DEFAULT_PEER_SLOT_MAX_WAIT_SEC = 1800
+DEFAULT_ENV_LOOKUP_TIMEOUT_SEC = 5
 MAX_DIFF_CHARS = 40000
 WATCHER_PATH = Path(__file__).resolve().parents[2] / "framework" / "scripts" / "paf_watcher.py"
 
@@ -548,12 +550,97 @@ def build_diff_text(
     return "\n".join(chunks)
 
 
+def _resolve_paf_env_file() -> Path:
+    override = (os.environ.get("PAF_ENV_FILE") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".config" / "paf" / "env"
+
+
+def _parse_env_file_key(env_path: Path, key_name: str) -> str:
+    """Parse a single KEY=VALUE entry from an env file without executing shell syntax."""
+    if not env_path.is_file():
+        return ""
+    try:
+        raw_lines = env_path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    found = ""
+    for line in raw_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("export ") and len(stripped) > 7:
+            stripped = stripped[7:].strip()
+        if "=" not in stripped:
+            continue
+        k, _, raw_val = stripped.partition("=")
+        if k.strip() != key_name:
+            continue
+        val = raw_val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            inner = val[1:-1]
+            if val[0] == '"':
+                inner = inner.replace('\\"', '"').replace("\\\\", "\\")
+            val = inner
+        else:
+            val = re.split(r"\s+#", val, maxsplit=1)[0].strip()
+        if val and "\n" not in val and "\r" not in val:
+            found = val
+    return found
+
+
+def _lookup_env_key_from_zsh(
+    key_name: str,
+    *,
+    timeout_sec: int = DEFAULT_ENV_LOOKUP_TIMEOUT_SEC,
+) -> str:
+    """Hydrate a missing env var from interactive zsh under launchd; never logs the value."""
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_name):
+        return ""
+    zsh_bin = "/bin/zsh"
+    if not (os.path.isfile(zsh_bin) and os.access(zsh_bin, os.X_OK)):
+        return ""
+    marker = f"__PAF_ENV_{secrets.token_hex(8)}__"
+    cmd = [zsh_bin, "-ic", f'printf "\\n{marker}%s{marker}\\n" "${key_name}"']
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0 or not proc.stdout:
+        return ""
+    parts = proc.stdout.split(marker)
+    if len(parts) >= 3:
+        candidate = parts[1].strip()
+    elif marker not in proc.stdout:
+        non_empty = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+        candidate = non_empty[-1] if len(non_empty) == 1 else ""
+    else:
+        return ""
+    if candidate and "\n" not in candidate and "\r" not in candidate:
+        return candidate
+    return ""
+
+
 def _sanitized_peer_env(peer_family: str) -> dict[str, str]:
     env = _watcher()._scrubbed_reviewer_env(peer_family)
     for k in list(env.keys()):
         up = k.upper()
         if up.startswith("ANTIGRAVITY_") or up.startswith("AGY_"):
             env.pop(k, None)
+    if peer_family == "gemini" and not (env.get("GEMINI_API_KEY") or "").strip():
+        hydrated = _parse_env_file_key(_resolve_paf_env_file(), "GEMINI_API_KEY")
+        if not hydrated:
+            hydrated = _lookup_env_key_from_zsh("GEMINI_API_KEY")
+        if hydrated:
+            env["GEMINI_API_KEY"] = hydrated
     return env
 
 
@@ -709,6 +796,8 @@ def verify_dream_with_peer_model(
         if slot_max_wait_sec is None
         else slot_max_wait_sec
     )
+    peer_env = _sanitized_peer_env(peer_family)
+    secret_to_redact = peer_env.get("GEMINI_API_KEY", "") if peer_family == "gemini" else ""
     try:
         with tempfile.TemporaryDirectory(prefix="paf-dream-peer-") as empty_dir:
             slot_ctx = (
@@ -720,7 +809,7 @@ def verify_dream_with_peer_model(
                 proc = subprocess.run(
                     cmd,
                     cwd=empty_dir,
-                    env=_sanitized_peer_env(peer_family),
+                    env=peer_env,
                     capture_output=True,
                     text=True,
                     timeout=timeout_sec,
@@ -749,7 +838,10 @@ def verify_dream_with_peer_model(
         )
 
     if proc.returncode != 0:
-        detail = ((proc.stderr or "") + " " + (proc.stdout or "")).strip()[:240]
+        raw_detail = ((proc.stderr or "") + " " + (proc.stdout or "")).strip()
+        if secret_to_redact:
+            raw_detail = raw_detail.replace(secret_to_redact, "[REDACTED]")
+        detail = raw_detail[:240]
         return PeerVerdict(
             approved=False,
             verdict="reject",
@@ -788,6 +880,9 @@ def verify_dream_with_peer_model(
             reason=f"peer verifier ({peer_family}) returned malformed verdict fields",
         )
 
+    clean_reason = reason.strip()
+    if secret_to_redact:
+        clean_reason = clean_reason.replace(secret_to_redact, "[REDACTED]")
     norm_verdict = verdict_raw.strip().lower()
     if norm_verdict == "approve" and (missing or distortions):
         return PeerVerdict(
@@ -796,7 +891,7 @@ def verify_dream_with_peer_model(
             peer_family=peer_family,
             missing_invariants=list(missing),
             distortions=list(distortions),
-            reason=f"contradictory approve with issues reported: {reason.strip()}",
+            reason=f"contradictory approve with issues reported: {clean_reason}",
         )
 
     return PeerVerdict(
@@ -805,5 +900,5 @@ def verify_dream_with_peer_model(
         peer_family=peer_family,
         missing_invariants=list(missing),
         distortions=list(distortions),
-        reason=reason.strip(),
+        reason=clean_reason,
     )

@@ -52,7 +52,7 @@ VALID_AGY_MODELS = {
     "gemini-3.8-flash-medium",
     "gemini-3.8-flash-low",
 }
-VALID_CLAUDE_MODELS = {"haiku", "sonnet", "opus", "fable"}
+VALID_CLAUDE_MODELS = {"claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "fable"}
 VALID_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 
 
@@ -82,15 +82,39 @@ def main() -> int:
             bad_catalog.append((key, cli_m, eff))
         elif fam not in ("gemini", "claude"):
             bad_catalog.append((key, fam))
-    missing_neon = [
-        k for k in ("gemini_neon_low", "gemini_neon_medium", "gemini_neon_high", "gemini_neon_xhigh")
+    missing_models = [
+        k for k in (
+            "gemini_neon_low",
+            "gemini_neon_medium",
+            "gemini_neon_high",
+            "gemini_neon_xhigh",
+            "claude_opus_low",
+            "claude_opus_medium",
+            "claude_opus_high",
+            "claude_opus_xhigh",
+        )
         if k not in mr.MODEL_CATALOG
     ]
-    if bad_catalog or missing_neon:
-        print(f"FAIL 1 invalid catalog entries: bad={bad_catalog} missing_neon={missing_neon}")
+    fable_spec = mr.MODEL_CATALOG.get("claude_fable_high", {})
+    fable_ok = (
+        fable_spec.get("canonical_model") == "claude-fable-5-2"
+        and fable_spec.get("min_cli_version") == "2.1.290"
+        and "5.2" in str(fable_spec.get("display_name", ""))
+    )
+    opus_beats_sonnet = (
+        mr.MODEL_CATALOG["claude_opus_medium"]["scores"]["review"]
+        > mr.MODEL_CATALOG["claude_sonnet_high"]["scores"]["review"]
+        and mr.MODEL_CATALOG["claude_opus_low"]["scores"]["review"]
+        > mr.MODEL_CATALOG["claude_sonnet_high"]["scores"]["review"]
+    )
+    if bad_catalog or missing_models or not fable_ok or not opus_beats_sonnet:
+        print(
+            f"FAIL 1 invalid catalog entries: bad={bad_catalog} missing={missing_models} "
+            f"fable_ok={fable_ok} opus_beats_sonnet={opus_beats_sonnet}"
+        )
         failures += 1
     else:
-        print("PASS 1 MODEL_CATALOG uses verified live agy and claude CLI model identifiers including Gemini 4 Neon")
+        print("PASS 1 MODEL_CATALOG uses verified live agy and Claude 5.6/5.5 CLI identifiers including Opus low/medium")
 
     # 2. Trivial tier: pure docs/markdown small change stays on fastest low-effort Hydrogen/Sonnet/Haiku
     p_triv = mr.select_task_models(
@@ -101,24 +125,24 @@ def main() -> int:
     )
     if (
         p_triv["tier"] != "trivial"
-        or p_triv["router"]["claude"]["cli_model"] != "haiku"
+        or p_triv["router"]["claude"]["cli_model"] != "claude-haiku-5-5"
         or p_triv["router"]["gemini"]["cli_model"] != "gemini-4-hydrogen-low"
-        or p_triv["planner"]["claude"]["cli_model"] != "haiku"
+        or p_triv["planner"]["claude"]["cli_model"] != "claude-haiku-5-5"
         or p_triv["planner"]["gemini"]["cli_model"] != "gemini-4-hydrogen-low"
-        or p_triv["executor"]["claude"]["cli_model"] != "sonnet"
+        or p_triv["executor"]["claude"]["cli_model"] != "claude-sonnet-5-6"
         or p_triv["executor"]["claude"]["effort"] != "low"
         or p_triv["executor"]["gemini"]["cli_model"] != "gemini-4-hydrogen-low"
         or p_triv["reviewer"]["primary"]["family"] != "claude"
-        or p_triv["reviewer"]["primary"]["cli_model"] != "sonnet"
+        or p_triv["reviewer"]["primary"]["cli_model"] != "claude-sonnet-5-6"
         or p_triv["reviewer"]["primary"]["effort"] != "low"
         or p_triv["reviewer"]["gemini"]["cli_model"] != "gemini-4-hydrogen-low"
     ):
         print(f"FAIL 2 trivial routing mismatch: {json.dumps(p_triv, indent=2)}")
         failures += 1
     else:
-        print("PASS 2 trivial markdown task routes to fast low-effort Hydrogen/Sonnet/Haiku tiers")
+        print("PASS 2 trivial markdown task routes to fast low-effort Hydrogen/Sonnet 5.6/Haiku 5.5 tiers")
 
-    # 3. Standard tier: normal single-service bug fix routes to fast Sonnet (medium) and Hydrogen (medium)
+    # 3. Standard tier: splits Opus 5.6 (low) planning/review with fast Sonnet 5.6 (medium) execution
     p_std = mr.select_task_models(
         title="[VP-19401] Handle empty middle name in patient mapper",
         changed_files=["src/mapper.py", "tests/test_mapper.py"],
@@ -128,20 +152,22 @@ def main() -> int:
     )
     if (
         p_std["tier"] != "standard"
-        or p_std["planner"]["claude"]["cli_model"] != "sonnet"
-        or p_std["planner"]["claude"]["effort"] != "medium"
+        or p_std["planner"]["claude"]["cli_model"] != "claude-opus-5-6"
+        or p_std["planner"]["claude"]["effort"] != "low"
+        or p_std["executor"]["claude"]["cli_model"] != "claude-sonnet-5-6"
+        or p_std["executor"]["claude"]["effort"] != "medium"
         or p_std["executor"]["gemini"]["cli_model"] != "gemini-4-hydrogen-medium"
         or p_std["reviewer"]["primary"]["family"] != "gemini"
         or p_std["reviewer"]["primary"]["cli_model"] != "gemini-4-hydrogen-medium"
-        or p_std["reviewer"]["claude"]["cli_model"] != "sonnet"
-        or p_std["reviewer"]["claude"]["effort"] != "medium"
+        or p_std["reviewer"]["claude"]["cli_model"] != "claude-opus-5-6"
+        or p_std["reviewer"]["claude"]["effort"] != "low"
     ):
         print(f"FAIL 3 standard routing mismatch: {json.dumps(p_std, indent=2)}")
         failures += 1
     else:
-        print("PASS 3 standard code fix routes to Sonnet (medium) and Gemini 4 Hydrogen (medium)")
+        print("PASS 3 standard code fix routes to Opus 5.6 (low) planner/reviewer, Sonnet 5.6 (medium) executor, and Hydrogen (medium)")
 
-    # 4. Complex tier: governance / orchestration engine files (`bin/paf`, `CORE.md`) or round 2 escalation -> Sonnet (high) / Neon (medium)
+    # 4. Complex tier: governance/engine files or round 2 escalation -> Opus 5.6 (medium) / Neon (medium)
     p_cplx = mr.select_task_models(
         title="[paf] Update persistent consensus orchestration",
         changed_files=["bin/paf", "CORE.md", "framework/scripts/tests/test_paf_cli.py"],
@@ -157,12 +183,14 @@ def main() -> int:
     )
     if (
         p_cplx["tier"] != "complex"
-        or p_cplx["planner"]["claude"]["cli_model"] != "sonnet"
-        or p_cplx["planner"]["claude"]["effort"] != "high"
+        or p_cplx["planner"]["claude"]["cli_model"] != "claude-opus-5-6"
+        or p_cplx["planner"]["claude"]["effort"] != "medium"
+        or p_cplx["executor"]["claude"]["cli_model"] != "claude-opus-5-6"
+        or p_cplx["executor"]["claude"]["effort"] != "medium"
         or p_cplx["planner"]["gemini"]["cli_model"] != "gemini-4-neon-medium"
         or p_cplx["executor"]["gemini"]["cli_model"] != "gemini-4-neon-medium"
-        or p_cplx["reviewer"]["primary"]["cli_model"] != "sonnet"
-        or p_cplx["reviewer"]["primary"]["effort"] != "high"
+        or p_cplx["reviewer"]["primary"]["cli_model"] != "claude-opus-5-6"
+        or p_cplx["reviewer"]["primary"]["effort"] != "medium"
         or p_cplx["reviewer"]["gemini"]["cli_model"] != "gemini-4-neon-medium"
         or p_round2["tier"] != "complex"
         or p_round2["reviewer"]["primary"]["cli_model"] != "gemini-4-neon-medium"
@@ -170,9 +198,9 @@ def main() -> int:
         print(f"FAIL 4 complex routing mismatch: cplx={p_cplx} round2={p_round2}")
         failures += 1
     else:
-        print("PASS 4 governance/engine changes and contested round 2 route to Sonnet (high) and Gemini 4 Neon (medium)")
+        print("PASS 4 governance/engine changes and contested round 2 route to Opus 5.6 (medium) and Gemini 4 Neon (medium)")
 
-    # 5. Critical tier: DB schema migration / auth / HMAC / round 3 escalates to Opus (high) and Gemini 4 Neon (high) (apex Fable only when opt-in)
+    # 5. Critical tier: DB schema migration / auth / HMAC / round 3 escalates to Opus 5.6 (high) and Neon (high)
     p_crit_default = mr.select_task_models(
         title="[DB] Drop legacy token column and rotate OAuth HMAC verification",
         description="ALTER TABLE users DROP COLUMN legacy_oauth_token; update payment auth guard",
@@ -190,14 +218,14 @@ def main() -> int:
     )
     if (
         p_crit_default["tier"] != "critical"
-        or p_crit_default["planner"]["claude"]["cli_model"] != "opus"
+        or p_crit_default["planner"]["claude"]["cli_model"] != "claude-opus-5-6"
         or p_crit_default["planner"]["claude"]["effort"] != "high"
         or p_crit_default["planner"]["gemini"]["cli_model"] != "gemini-4-neon-high"
-        or p_crit_default["executor"]["claude"]["cli_model"] != "opus"
+        or p_crit_default["executor"]["claude"]["cli_model"] != "claude-opus-5-6"
         or p_crit_default["executor"]["claude"]["effort"] != "high"
         or p_crit_default["executor"]["gemini"]["cli_model"] != "gemini-4-neon-high"
         or p_crit_default["reviewer"]["primary"]["cli_model"] != "gemini-4-neon-high"
-        or p_crit_default["reviewer"]["claude"]["cli_model"] != "opus"
+        or p_crit_default["reviewer"]["claude"]["cli_model"] != "claude-opus-5-6"
         or p_crit_default["reviewer"]["claude"]["effort"] != "high"
         or p_crit["reviewer"]["claude"]["cli_model"] != "fable"
         or not p_crit["reasons"]
@@ -205,7 +233,7 @@ def main() -> int:
         print(f"FAIL 5 critical routing mismatch: default={json.dumps(p_crit_default, indent=2)} apex={json.dumps(p_crit, indent=2)}")
         failures += 1
     else:
-        print("PASS 5 DB schema/auth/HMAC task escalates to Opus (high) and Gemini 4 Neon (high) with opt-in Fable apex")
+        print("PASS 5 DB schema/auth/HMAC task escalates to Opus 5.6 (high) and Gemini 4 Neon (high) with opt-in Fable apex")
 
     # 6. `paf select-model` CLI inspects live git diff on a temporary repository
     tmp_repo = _mkdtemp("paf-model-router-repo-")
@@ -420,7 +448,7 @@ def main() -> int:
 
     if (
         agy_model_val != "gemini-4-neon-high"
-        or claude_model_val != "opus"
+        or claude_model_val != "claude-opus-5-6"
         or claude_effort_val != "high"
     ):
         print(
@@ -554,9 +582,9 @@ def main() -> int:
 
     recorded = [json.loads(ln) for ln in dlg_calls_log.read_text().splitlines()] if dlg_calls_log.is_file() else []
     expected_recorded = [
-        {"cli": "claude", "round": 1, "model": "sonnet", "effort": "medium"},
+        {"cli": "claude", "round": 1, "model": "claude-opus-5-6", "effort": "low"},
         {"cli": "agy", "model": "gemini-4-hydrogen-medium"},
-        {"cli": "claude", "round": 2, "model": "sonnet", "effort": "high"},
+        {"cli": "claude", "round": 2, "model": "claude-opus-5-6", "effort": "medium"},
     ]
     if (
         dlg_res.get("status") != "merged"
@@ -665,20 +693,28 @@ def main() -> int:
         author_family="gemini",
         routing_cfg={"overrides": {"reviewer_claude": "claude_fable_high", "reviewer_gemini": "gemini_neon_xhigh"}},
     )
+    downgrade_std_plan = mr.select_task_models(
+        title="Fix mapper",
+        changed_files=["src/mapper.py"],
+        author_family="gemini",
+        routing_cfg={"overrides": {"reviewer_claude": "claude_sonnet_high"}},
+    )
     if (
         base_loaded_cfg != {"min_tier": "standard"}
         or pr_tamper_plan["tier"] != "critical"
-        or pr_tamper_plan["reviewer"]["claude"]["cli_model"] != "opus"
+        or pr_tamper_plan["reviewer"]["claude"]["cli_model"] != "claude-opus-5-6"
         or pr_tamper_plan["reviewer"]["claude"]["effort"] != "high"
         or pr_tamper_plan["reviewer"]["gemini"]["cli_model"] != "gemini-4-neon-high"
         or direct_guard_plan["tier"] != "trivial"
         or direct_guard_plan["reviewer_tier"] != "critical"
-        or direct_guard_plan["reviewer"]["claude"]["cli_model"] != "opus"
+        or direct_guard_plan["reviewer"]["claude"]["cli_model"] != "claude-opus-5-6"
         or direct_guard_plan["reviewer"]["claude"]["effort"] != "high"
         or direct_guard_plan["reviewer"]["gemini"]["cli_model"] != "gemini-4-neon-high"
         or direct_guard_plan["executor"]["gemini"]["cli_model"] != "gemini-4-hydrogen-low"
         or escalate_override_plan["reviewer"]["claude"]["cli_model"] != "fable"
         or escalate_override_plan["reviewer"]["gemini"]["cli_model"] != "gemini-4-neon-xhigh"
+        or downgrade_std_plan["reviewer"]["claude"]["cli_model"] != "claude-opus-5-6"
+        or downgrade_std_plan["reviewer"]["claude"]["effort"] != "low"
     ):
         print(
             f"FAIL 10 base-branch & non-lowering reviewer guard:\n"
@@ -745,17 +781,32 @@ def main() -> int:
     else:
         print("PASS 12 `_extract_changed_patch_lines` accurately counts `--` deletions and blocks `+++` hunk header spoofing")
 
-    # 13. Operator CLI override precedence, model-matched effort, `auto`, and invalid effort validation
-    triv_claude_spec = p_triv["reviewer"]["claude"]  # sonnet / low
-    triv_gemini_spec = p_triv["reviewer"]["gemini"]  # gemini-4-hydrogen-low
+    # 13. Operator CLI override precedence, model-matched effort, `auto`, alias normalization, and invalid effort
+    triv_claude_spec = p_triv["reviewer"]["claude"]
+    triv_gemini_spec = p_triv["reviewer"]["gemini"]
     r_auto_c = pw._resolve_cli_model_and_effort("claude", triv_claude_spec, claude_model="auto", claude_effort="auto")
     r_fable_default_e = pw._resolve_cli_model_and_effort("claude", triv_claude_spec, claude_model="fable")
     r_haiku_default_e = pw._resolve_cli_model_and_effort("claude", triv_claude_spec, claude_model="haiku")
+    r_haiku55_default_e = pw._resolve_cli_model_and_effort("claude", triv_claude_spec, claude_model="claude-haiku-5-5")
+    r_opus_alias_compat = pw._resolve_cli_model_and_effort("claude", triv_claude_spec, claude_model="opus")
+    r_opus56_default_e = pw._resolve_cli_model_and_effort("claude", triv_claude_spec, claude_model="claude-opus-5-6")
     r_explicit_both = pw._resolve_cli_model_and_effort(
         "claude", triv_claude_spec, claude_model="opus", claude_effort="max"
     )
+    r_opus56_med = pw._resolve_cli_model_and_effort(
+        "claude", triv_claude_spec, claude_model="claude-opus-5-6", claude_effort="medium"
+    )
     r_agy_override = pw._resolve_cli_model_and_effort(
         "gemini", triv_gemini_spec, agy_model="gemini-4-neon-medium", agy_effort="high"
+    )
+    fam_norm_ok = (
+        mr.normalize_family("opus") == "claude"
+        and mr.normalize_family("claude-opus-5-6") == "claude"
+        and mr.normalize_family("claude-sonnet-5-6") == "claude"
+        and mr.normalize_family("claude-haiku-5-5") == "claude"
+        and mr.normalize_family("gemini-4-neon-medium") == "gemini"
+        and pw.normalize_family("claude-opus-5-6") == "claude"
+        and pw.normalize_family("opus") == "claude"
     )
     bad_effort_caught = False
     try:
@@ -763,20 +814,27 @@ def main() -> int:
     except ValueError:
         bad_effort_caught = True
     if (
-        r_auto_c != ("sonnet", "low")
+        r_auto_c != ("claude-sonnet-5-6", "low")
         or r_fable_default_e != ("fable", "high")
         or r_haiku_default_e != ("haiku", "low")
+        or r_haiku55_default_e != ("claude-haiku-5-5", "low")
+        or r_opus_alias_compat != ("opus", "high")
+        or r_opus56_default_e != ("claude-opus-5-6", "high")
         or r_explicit_both != ("opus", "max")
+        or r_opus56_med != ("claude-opus-5-6", "medium")
         or r_agy_override != ("gemini-4-neon-medium", "high")
+        or not fam_norm_ok
         or not bad_effort_caught
     ):
         print(
             f"FAIL 13 operator override precedence: auto={r_auto_c} fable={r_fable_default_e} "
-            f"haiku={r_haiku_default_e} both={r_explicit_both} agy={r_agy_override} bad_caught={bad_effort_caught}"
+            f"haiku={r_haiku_default_e} haiku55={r_haiku55_default_e} opus={r_opus_alias_compat} "
+            f"opus56={r_opus56_default_e} both={r_explicit_both} opus56_med={r_opus56_med} "
+            f"agy={r_agy_override} fam_norm_ok={fam_norm_ok} bad_caught={bad_effort_caught}"
         )
         failures += 1
     else:
-        print("PASS 13 `_resolve_cli_model_and_effort` honors explicit flags, pairs model-matched effort, and rejects bad effort")
+        print("PASS 13 `_resolve_cli_model_and_effort` honors legacy/versioned Claude flags, normalizes families, and rejects bad effort")
 
     # 14. Lazy `bin/paf` parser isolation (`model_router` key + dest parity) + live installed CLI smoke check
     lazy_check = subprocess.run(
@@ -967,7 +1025,7 @@ def main() -> int:
     )
     if (
         rd_res.get("status") != "merged"
-        or rd_calls != [{"model": "sonnet", "effort": "high"}]
+        or rd_calls != [{"model": "claude-opus-5-6", "effort": "medium"}]
         or csv_plan["tier"] != "standard"
         or tail_plan["tier"] != "critical"
         or "warning: git base ref" not in warn_diff.stderr
@@ -979,7 +1037,7 @@ def main() -> int:
         )
         failures += 1
     else:
-        print("PASS 15 re-driven `run_consensus_dialogue` escalates round=2 to `sonnet/high`, samples diff tail, treats CSV as code/data, and warns on missing `--diff-base`")
+        print("PASS 15 re-driven `run_consensus_dialogue` escalates round=2 to `claude-opus-5-6/medium`, samples diff tail, treats CSV as code/data, and warns on missing `--diff-base`")
 
     return 1 if failures else 0
 

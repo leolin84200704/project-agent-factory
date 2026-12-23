@@ -147,7 +147,13 @@ AUTHOR_JSON_SCHEMA_STR = json.dumps(AUTHOR_JSON_SCHEMA, separators=(",", ":"))
 
 def normalize_family(raw: Any) -> str:
     val = re.sub(r"[\s_]+", "-", str(raw or "").strip().lower())
-    return FAMILY_ALIASES.get(val, "")
+    if val in FAMILY_ALIASES:
+        return FAMILY_ALIASES[val]
+    if val.startswith(("claude-opus", "claude-sonnet", "claude-haiku", "claude-fable")):
+        return "claude"
+    if val.startswith("gemini-"):
+        return "gemini"
+    return ""
 
 
 def sha_matches(candidate: Any, expected_full: str) -> bool:
