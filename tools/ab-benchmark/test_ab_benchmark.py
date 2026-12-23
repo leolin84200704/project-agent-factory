@@ -1222,6 +1222,7 @@ print(json.dumps({{"status": "SUCCESS", "conversation_id": "conv-e2e", "response
                 self.assertEqual(rc_def, 0)
                 def_payload = json.loads((out_default / "ab-benchmark-results.json").read_text(encoding="utf-8"))
                 self.assertEqual(def_payload["meta"]["backend"], "claude")
+                self.assertEqual(def_payload["meta"]["model"], "claude-opus-5-6")
                 self.assertEqual(def_payload["meta"]["judge"]["family"], "gemini")
                 self.assertEqual(def_payload["meta"]["judge"]["backend"], "agy")
                 aj_argv = json.loads(agy_e2e_argv.read_text(encoding="utf-8"))

@@ -42,7 +42,9 @@ MEMORY_SCORING_PATH = FACTORY_ROOT / "framework" / "scripts" / "memory_scoring.p
 DEFAULT_DREAM_MODEL = "claude-opus-5-6"
 DREAM_MODEL_ALIASES: dict[str, str] = {
     "opus": "claude-opus-5-6",
+    "opus[1m]": "claude-opus-5-6",
     "sonnet": "claude-sonnet-5-6",
+    "sonnet[1m]": "claude-sonnet-5-6",
     "haiku": "claude-haiku-5-5",
 }
 DEFAULT_ALLOWED_TOOLS = "Read,Write,Edit,Glob,Grep,Bash"

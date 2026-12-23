@@ -855,7 +855,16 @@ def main() -> int:
                 "sub_action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction)); "
                 "paf_dests = {a.dest for a in sub_action.choices['select-model']._actions if a.dest != 'func'}; "
                 "mr_dests = {a.dest for a in rm.build_arg_parser()._actions}; "
-                "raise SystemExit(0 if (lazy_ok and loaded_ok and paf_dests == mr_dests) else 1)"
+                "fam_ok = ("
+                "mod._normalize_family('claude-opus-5-6') == 'claude' and "
+                "mod._normalize_family('claude-sonnet-5-6') == 'claude' and "
+                "mod._normalize_family('claude-haiku-5-5') == 'claude' and "
+                "mod._normalize_family('claude-fable-5-2') == 'claude' and "
+                "mod._normalize_family('gemini-4-neon-medium') == 'gemini' and "
+                "mod._normalize_family('opus') == 'claude' and "
+                "mod._normalize_family('unknown-model-xyz') == ''"
+                "); "
+                "raise SystemExit(0 if (lazy_ok and loaded_ok and paf_dests == mr_dests and fam_ok) else 1)"
             ),
         ],
         capture_output=True,

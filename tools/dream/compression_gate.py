@@ -590,6 +590,10 @@ def _parse_env_file_key(env_path: Path, key_name: str) -> str:
     return found
 
 
+def _redact_secret(text: str, secret: str) -> str:
+    return text.replace(secret, "[REDACTED]") if secret else text
+
+
 def _lookup_env_key_from_zsh(
     key_name: str,
     *,
@@ -608,7 +612,7 @@ def _lookup_env_key_from_zsh(
             cmd,
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
+            text=False,
             timeout=timeout_sec,
             check=False,
         )
@@ -616,14 +620,12 @@ def _lookup_env_key_from_zsh(
         return ""
     if proc.returncode != 0 or not proc.stdout:
         return ""
-    parts = proc.stdout.split(marker)
-    if len(parts) >= 3:
-        candidate = parts[1].strip()
-    elif marker not in proc.stdout:
-        non_empty = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
-        candidate = non_empty[-1] if len(non_empty) == 1 else ""
-    else:
+    raw_out = proc.stdout
+    stdout_text = raw_out.decode("utf-8", errors="replace") if isinstance(raw_out, bytes) else str(raw_out)
+    parts = stdout_text.split(marker)
+    if len(parts) < 3:
         return ""
+    candidate = parts[1].strip()
     if candidate and "\n" not in candidate and "\r" not in candidate:
         return candidate
     return ""
@@ -820,7 +822,7 @@ def verify_dream_with_peer_model(
             approved=False,
             verdict="reject",
             peer_family=peer_family,
-            reason=f"peer verifier ({peer_family}) slot unavailable: {exc}",
+            reason=f"peer verifier ({peer_family}) slot unavailable: {_redact_secret(str(exc), secret_to_redact)}",
         )
     except subprocess.TimeoutExpired:
         return PeerVerdict(
@@ -834,14 +836,12 @@ def verify_dream_with_peer_model(
             approved=False,
             verdict="reject",
             peer_family=peer_family,
-            reason=f"peer verifier ({peer_family}) failed to launch: {exc}",
+            reason=f"peer verifier ({peer_family}) failed to launch: {_redact_secret(str(exc), secret_to_redact)}",
         )
 
     if proc.returncode != 0:
         raw_detail = ((proc.stderr or "") + " " + (proc.stdout or "")).strip()
-        if secret_to_redact:
-            raw_detail = raw_detail.replace(secret_to_redact, "[REDACTED]")
-        detail = raw_detail[:240]
+        detail = _redact_secret(raw_detail, secret_to_redact)[:240]
         return PeerVerdict(
             approved=False,
             verdict="reject",
@@ -880,17 +880,17 @@ def verify_dream_with_peer_model(
             reason=f"peer verifier ({peer_family}) returned malformed verdict fields",
         )
 
-    clean_reason = reason.strip()
-    if secret_to_redact:
-        clean_reason = clean_reason.replace(secret_to_redact, "[REDACTED]")
+    clean_reason = _redact_secret(reason.strip(), secret_to_redact)
+    clean_missing = [_redact_secret(x, secret_to_redact) for x in missing]
+    clean_distortions = [_redact_secret(x, secret_to_redact) for x in distortions]
     norm_verdict = verdict_raw.strip().lower()
-    if norm_verdict == "approve" and (missing or distortions):
+    if norm_verdict == "approve" and (clean_missing or clean_distortions):
         return PeerVerdict(
             approved=False,
             verdict="reject",
             peer_family=peer_family,
-            missing_invariants=list(missing),
-            distortions=list(distortions),
+            missing_invariants=clean_missing,
+            distortions=clean_distortions,
             reason=f"contradictory approve with issues reported: {clean_reason}",
         )
 
@@ -898,7 +898,7 @@ def verify_dream_with_peer_model(
         approved=(norm_verdict == "approve"),
         verdict=norm_verdict,
         peer_family=peer_family,
-        missing_invariants=list(missing),
-        distortions=list(distortions),
+        missing_invariants=clean_missing,
+        distortions=clean_distortions,
         reason=clean_reason,
     )

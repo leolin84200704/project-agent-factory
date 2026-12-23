@@ -20,11 +20,9 @@
 
 ### Anthropic Claude Code（`claude --model <m> --effort <e>`）
 
-2026-12-21 基準與定價（均於本機 `Claude Code 2.1.224` 實測）：
-- `claude-opus-5-6`（$4/$20 per 1M，原生 1M ctx）：TB 4.1 **70.3%**（vs Opus 5.5 65.8%）、SWE-bench **79.9%**，常駐 adaptive thinking 由 `--effort` 控管。
-- `claude-sonnet-5-6`（$2/$10 per 1M，原生 1M ctx）：TB 4.1 **69.4%**、SWE-bench **78.8%**。
-- `claude-haiku-5-5`（$0.10/$0.50 per 1M，`<=100k` prompt，200k ctx）：高速分派。
-- **Adaptive thinking 原則**：Opus 5.6 `low`/`medium` 在品質與單任務總花費均勝過 Sonnet 5.6 `high`/`max`（高 effort 會倍增 thinking token）。未帶版號的 `--model opus` 在 `2.1.224` 會落回舊版 `claude-opus-5`，故路由一律採顯式版號。
+- **本機實測（已驗證，`Claude Code 2.1.224`）**：CLI 接受 `claude-opus-5-6`（1M ctx / 64K output）、`claude-sonnet-5-6`（1M ctx / 64K output）、`claude-haiku-5-5`（200K ctx / 32K output）；裸 `--model opus` 會落回舊版 `claude-opus-5`，故路由一律傳顯式版號。
+- **Anthropic 2026-12-21 公開資料（未於本機重測）**：定價 per 1M 為 Opus 5.6 `$4/$20`、Sonnet 5.6 `$2/$10`、Haiku 5.5 `$0.10/$0.50`（`<=100k` prompt）、Fable 5.2 `$8/$40`；TB 4.1 為 Opus 5.6 `70.3%` / Sonnet 5.6 `69.4%` / Opus 5.5 `65.8%` / Sonnet 5.5 `63.9%`；SWE-bench Verified 為 Fable 5.2 `80.8%` / Opus 5.6 `79.9%` / Sonnet 5.6 `78.8%`。
+- **路由推論（依公開資料與 adaptive thinking 特性，非本機 SWE-bench 實測）**：高 effort 會倍增內部 thinking token，故 `complex` 預設採 Opus 5.6 `medium` 取代 Sonnet 5.6 `high`，`standard` 以 Opus 5.6 `low` 規劃與審查搭配 Sonnet 5.6 `medium` 實作。
 
 | CLI 參數 | 定位 | 自動路由 |
 | :--- | :--- | :--- |
