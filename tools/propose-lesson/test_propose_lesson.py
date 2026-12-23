@@ -261,7 +261,8 @@ class TestProposeLesson(unittest.TestCase):
         self.assertEqual(r_fail.returncode, 1)
         self.assertIn("pre-push verification", r_fail.stderr)
         self.assertFalse(outbox.exists())
-        self.assertFalse(gh_log.exists())
+        if gh_log.exists():
+            self.assertNotIn("create", json.loads(gh_log.read_text(encoding="utf-8")))
 
         # 2. Local pre-push PASSES (printing "[pre-push] paf verify ..."), then remote push fails
         #    at transport/receive -> MUST classify as TransportError (exit 3) and queue to outbox!
@@ -486,6 +487,209 @@ class TestProposeLesson(unittest.TestCase):
         preview = json.loads(r_dry.stdout)
         self.assertEqual(preview["status"], "dry_run")
         self.assertIn('source: "@ops dream 2026-12-20"', preview["content"])
+
+    def test_deduplicates_open_instance_lesson_prs_across_slug_source_and_target(self) -> None:
+        repo, origin = self._init_factory_with_origin("project-agent-factory")
+        open_prs_file = self.tmp / "open-prs.json"
+        open_prs_file.write_text(
+            json.dumps([
+                {
+                    "number": 159,
+                    "title": "[lesson:humphreys-agent] read-thread-tail-before-reporting-state",
+                    "headRefName": "lesson/humphreys-agent/read-thread-tail-before-reporting-state",
+                    "url": "https://example.test/pr/159",
+                    "body": (
+                        "Automated lesson proposal.\n\n"
+                        "- **Kind**: `runtime-rule`\n"
+                        "- **Instance**: `humphreys-agent`\n"
+                        "- **Target**: `new`\n"
+                        "- **Source**: journal/2026-12-15-dso-answers-hr-followup.md (2026-12-15)\n"
+                    ),
+                },
+                {
+                    "number": 160,
+                    "title": "[lesson:humphreys-agent] verify-cross-check-output-before-accepting",
+                    "headRefName": "lesson/humphreys-agent/verify-cross-check-output-before-accepting",
+                    "url": "https://example.test/pr/160",
+                    "body": (
+                        "Automated lesson proposal.\n\n"
+                        "- **Kind**: `runtime-rule`\n"
+                        "- **Instance**: `humphreys-agent`\n"
+                        "- **Target**: `FACT-CHECK.md`\n"
+                        "- **Source**: journal/2026-12-15-mba306-final-exam.md (2026-12-15)\n"
+                    ),
+                },
+                {
+                    "number": 161,
+                    "title": "[lesson:humphreys-agent] docx-renderer-profile-missing",
+                    "headRefName": "lesson/humphreys-agent/docx-renderer-profile-missing",
+                    "url": "https://example.test/pr/161",
+                    "body": (
+                        "Automated lesson proposal.\n\n"
+                        "- **Kind**: `runtime-rule`\n"
+                        "- **Instance**: `humphreys-agent`\n"
+                        "- **Target**: `new`\n"
+                        "- **Source**: journal/2026-12-21-docx-tables.md (2026-12-21)\n"
+                    ),
+                },
+            ]),
+            encoding="utf-8",
+        )
+        gh_calls = self.tmp / "gh-smart-calls.jsonl"
+        smart_gh = self.tmp / "gh-smart"
+        smart_gh.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "argv = sys.argv[1:]\n"
+            f"with Path({str(gh_calls)!r}).open('a', encoding='utf-8') as fh:\n"
+            "    fh.write(json.dumps(argv) + '\\n')\n"
+            "if argv[:2] == ['pr', 'list']:\n"
+            f"    print(Path({str(open_prs_file)!r}).read_text(encoding='utf-8'))\n"
+            "    sys.exit(0)\n"
+            "print('https://example.test/pr/164')\n"
+            "sys.exit(0)\n",
+            encoding="utf-8",
+        )
+        smart_gh.chmod(0o755)
+
+        outbox_dedup = self.tmp / "outbox-dedup"
+
+        body_162 = self.tmp / "lesson-162.md"
+        body_162.write_text("# Read latest thread message before reporting completeness\n\nDetails.\n", encoding="utf-8")
+        r_162 = self._run(
+            "--kind", "runtime-rule",
+            "--instance", "humphreys-agent",
+            "--slug", "read-latest-thread-message-before-reporting-completeness",
+            "--source", "journal/2026-12-15-dso-answers-hr-followup.md",
+            "--target", "new",
+            "--provenance-untrusted", "no",
+            "--body-file", str(body_162),
+            "--factory-dir", str(repo),
+            "--outbox-dir", str(outbox_dedup),
+            "--gh-bin", str(smart_gh),
+            "--json",
+        )
+        self.assertEqual(r_162.returncode, 0, r_162.stdout + r_162.stderr)
+        out_162 = json.loads(r_162.stdout)
+        self.assertEqual(out_162["status"], "duplicate_open_pr")
+        self.assertEqual(out_162["existing_pr"], 159)
+        self.assertTrue(out_162["duplicate_reason"].startswith("title_or_slug_similarity"))
+        dedup_162 = Path(out_162["dedup_record"])
+        self.assertTrue(dedup_162.is_file(), "deduplicated proposal must be preserved on disk")
+        self.assertIn("Read latest thread message before reporting completeness", dedup_162.read_text(encoding="utf-8"))
+
+        # Same source artifact with >=2 overlapping topic tokens deduplicates via same_source_artifact.
+        body_163 = self.tmp / "lesson-163.md"
+        body_163.write_text("# Verify claim output not just citation\n\nDetails.\n", encoding="utf-8")
+        r_163 = self._run(
+            "--kind", "runtime-rule",
+            "--instance", "humphreys-agent",
+            "--slug", "verify-the-claim-not-just-the-citation",
+            "--source", "journal/2026-12-15-mba306-final-exam.md",
+            "--target", "new",
+            "--provenance-untrusted", "no",
+            "--body-file", str(body_163),
+            "--factory-dir", str(repo),
+            "--outbox-dir", str(outbox_dedup),
+            "--gh-bin", str(smart_gh),
+            "--json",
+        )
+        self.assertEqual(r_163.returncode, 0, r_163.stdout + r_163.stderr)
+        out_163 = json.loads(r_163.stdout)
+        self.assertEqual(out_163["status"], "duplicate_open_pr")
+        self.assertEqual(out_163["existing_pr"], 160)
+        self.assertTrue(out_163["duplicate_reason"].startswith("same_source_artifact"))
+        self.assertTrue(Path(out_163["dedup_record"]).is_file())
+
+        # Related topic targeting the same file from a different journal deduplicates via same_target_with_topic_overlap.
+        body_same_topic = self.tmp / "lesson-same-topic.md"
+        body_same_topic.write_text("# Audit output before accepting\n\nDetails.\n", encoding="utf-8")
+        r_same_topic = self._run(
+            "--kind", "runtime-rule",
+            "--instance", "humphreys-agent",
+            "--slug", "confirm-draft-citation-output",
+            "--source", "journal/2026-12-20-review.md",
+            "--target", "FACT-CHECK.md",
+            "--provenance-untrusted", "no",
+            "--body-file", str(body_same_topic),
+            "--factory-dir", str(repo),
+            "--outbox-dir", str(outbox_dedup),
+            "--gh-bin", str(smart_gh),
+            "--json",
+        )
+        self.assertEqual(r_same_topic.returncode, 0, r_same_topic.stdout + r_same_topic.stderr)
+        out_same_topic = json.loads(r_same_topic.stdout)
+        self.assertEqual(out_same_topic["status"], "duplicate_open_pr")
+        self.assertEqual(out_same_topic["existing_pr"], 160)
+        self.assertTrue(out_same_topic["duplicate_reason"].startswith("same_target_with_topic_overlap"))
+        self.assertTrue(Path(out_same_topic["dedup_record"]).is_file())
+
+        # None of the 3 duplicate retries pushed a remote branch.
+        remote_heads = subprocess.run(
+            ["git", "--git-dir", str(origin), "branch"],
+            env=clean_env(),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        self.assertNotIn("lesson/humphreys-agent/", remote_heads)
+
+        # Distinct unrelated lesson sharing BOTH the same source journal and same target (FACT-CHECK.md)
+        # must NOT be suppressed when topic tokens do not overlap.
+        body_unrelated_same_target = self.tmp / "lesson-unrelated-target.md"
+        body_unrelated_same_target.write_text("# Calibrate negative SQL controls against known rows\n\nDetails.\n", encoding="utf-8")
+        r_unrelated_same_target = self._run(
+            "--kind", "runtime-rule",
+            "--instance", "humphreys-agent",
+            "--slug", "calibrate-negative-sql-controls",
+            "--source", "journal/2026-12-15-mba306-final-exam.md",
+            "--target", "FACT-CHECK.md",
+            "--provenance-untrusted", "no",
+            "--body-file", str(body_unrelated_same_target),
+            "--factory-dir", str(repo),
+            "--gh-bin", str(smart_gh),
+            "--json",
+        )
+        self.assertEqual(r_unrelated_same_target.returncode, 0, r_unrelated_same_target.stdout + r_unrelated_same_target.stderr)
+        self.assertEqual(json.loads(r_unrelated_same_target.stdout)["status"], "pr_opened")
+
+        # Distinct lesson extracted from the SAME dream journal sharing only one generic token (`docx`)
+        # with open PR #161 (`docx-renderer-profile-missing`) must NOT be suppressed.
+        body_same_source_distinct = self.tmp / "lesson-same-source-distinct.md"
+        body_same_source_distinct.write_text("# Pin docx table column widths explicitly\n\nDetails.\n", encoding="utf-8")
+        r_same_source_distinct = self._run(
+            "--kind", "runtime-rule",
+            "--instance", "humphreys-agent",
+            "--slug", "pin-docx-table-column-widths",
+            "--source", "journal/2026-12-21-docx-tables.md",
+            "--target", "new",
+            "--provenance-untrusted", "no",
+            "--body-file", str(body_same_source_distinct),
+            "--factory-dir", str(repo),
+            "--gh-bin", str(smart_gh),
+            "--json",
+        )
+        self.assertEqual(r_same_source_distinct.returncode, 0, r_same_source_distinct.stdout + r_same_source_distinct.stderr)
+        self.assertEqual(json.loads(r_same_source_distinct.stdout)["status"], "pr_opened")
+
+        # Distinct lesson from a separate journal with unrelated slug/target also opens cleanly.
+        body_distinct = self.tmp / "lesson-distinct.md"
+        body_distinct.write_text("# Enforce UTC cutoff for export snapshots\n\nDetails.\n", encoding="utf-8")
+        r_distinct = self._run(
+            "--kind", "runtime-rule",
+            "--instance", "humphreys-agent",
+            "--slug", "enforce-utc-cutoff-for-exports",
+            "--source", "journal/2026-12-22-exports.md",
+            "--target", "new",
+            "--provenance-untrusted", "no",
+            "--body-file", str(body_distinct),
+            "--factory-dir", str(repo),
+            "--gh-bin", str(smart_gh),
+            "--json",
+        )
+        self.assertEqual(r_distinct.returncode, 0, r_distinct.stdout + r_distinct.stderr)
+        self.assertEqual(json.loads(r_distinct.stdout)["status"], "pr_opened")
 
 
 if __name__ == "__main__":

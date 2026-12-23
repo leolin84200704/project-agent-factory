@@ -593,6 +593,47 @@ class TestCompressionGate(unittest.TestCase):
         self.assertEqual(rc_bad, 1)
         self.assertIn("conflicts with default claude runner binary", err_buf.getvalue())
 
+    def test_base_prompt_reconciles_archive_index_active_bytes_vs_archive_journal(self) -> None:
+        root = self._make_instance()
+        cfg = dream_engine.load_dream_config(root)
+        prompt = dream_engine.compose_prompt(
+            root,
+            cfg,
+            today=dt.date(2026, 12, 22),
+            last_dream_date="2026-12-19",
+            phase0_summary="ok",
+            distillation_candidates=["journal/2026-12-01-billing-cutover.md"],
+        )
+        self.assertIn("archive/_index.md", prompt)
+        self.assertIn("archive/journal/*.md", prompt)
+        self.assertIn("count toward active net bytes", prompt)
+
+        j_rel = "journal/2026-12-01-billing-cutover.md"
+        base_ltm = "---\nid: rules\ntype: ltm\nupdated: 2026-12-01\nsummary: Core\n---\n\n# Rules\n"
+        before = {j_rel: SAMPLE_JOURNAL, "long-term-memory/rules.md": base_ltm}
+
+        # Moving raw journal body into archive/journal/ adds 0 active bytes, while archive/_index.md counts.
+        after_with_archived_journal = {
+            "archive/journal/2026-12-01-billing-cutover.md": SAMPLE_JOURNAL,
+            "long-term-memory/rules.md": base_ltm
+            + "- VP-19145 (PR #42, 2026-12-01): `max_retry_budget` in `RetryPolicy`, **shadow billing** ($12,500, -18.5%).\n",
+            "archive/_index.md": (
+                "| 2026-12-01 | billing-cutover | https://docs.example.com/billing/cutover | "
+                "git show a1b2c3d:journal/2026-12-01-billing-cutover.md |\n"
+            ),
+        }
+        res_clean = cg.evaluate_compression_gate({j_rel: SAMPLE_JOURNAL}, before, after_with_archived_journal)
+        self.assertTrue(res_clean.passed, res_clean.reasons)
+
+        # Bloating archive/_index.md itself exceeds active_net_bytes retention ceiling.
+        after_bloated_archive_index = {
+            **after_with_archived_journal,
+            "archive/_index.md": after_with_archived_journal["archive/_index.md"] + ("| padding row |\n" * 60),
+        }
+        res_bloated = cg.evaluate_compression_gate({j_rel: SAMPLE_JOURNAL}, before, after_bloated_archive_index)
+        self.assertFalse(res_bloated.passed)
+        self.assertTrue(any("retention ratio" in r for r in res_bloated.reasons))
+
 
 if __name__ == "__main__":
     unittest.main()

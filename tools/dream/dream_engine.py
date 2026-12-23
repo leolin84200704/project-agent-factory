@@ -13,7 +13,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import fcntl
 import importlib.util
 import json
 import os
@@ -48,9 +50,92 @@ DEFAULT_NETWORK_WAIT_SEC = 60
 DEFAULT_COMPRESS_AFTER_DAYS = 7
 DEFAULT_MAX_RETENTION_RATIO = 0.25
 DEFAULT_MAX_COMPRESS_RETRIES = 2
+DEFAULT_LOCK_TIMEOUT_SEC = 300.0
+DEFAULT_LOCK_POLL_SEC = 0.1
+MEMORY_WRITE_LOCK_NAME = "paf-memory-write.lock"
 NETWORK_PROBE_URL = "https://api.anthropic.com/"
 DREAM_LOG_DATE_RE = re.compile(r"^dream-(\d{4}-\d{2}-\d{2})\.(?:md|log)$")
 HEARTBEAT_REL = Path("logs") / ".dream-heartbeat.json"
+GIT_LOCAL_ENV_VARS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+)
+
+
+class MemoryWriteLockTimeoutError(RuntimeError):
+    """Raised when `<git_common_dir>/paf-memory-write.lock` remains held past timeout."""
+
+
+def resolve_memory_write_lock_path(agent_root: Path) -> Path:
+    """Resolve `<git_common_dir>/paf-memory-write.lock` shared across git worktrees and daemons."""
+    root = agent_root.expanduser().resolve()
+    clean_env = {k: v for k, v in os.environ.items() if k not in GIT_LOCAL_ENV_VARS}
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--git-common-dir"],
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            raw = Path(proc.stdout.strip())
+            common_dir = (root / raw).resolve() if not raw.is_absolute() else raw.resolve()
+            return common_dir / MEMORY_WRITE_LOCK_NAME
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+    dot_git = root / ".git"
+    if dot_git.is_dir():
+        return dot_git.resolve() / MEMORY_WRITE_LOCK_NAME
+    # Non-git directories must not have a synthetic `.git/` folder created inside them,
+    # or downstream `(agent_root / ".git").exists()` probes would misclassify them as git repos.
+    meta_dir = root / ".agent-factory"
+    if meta_dir.is_dir():
+        return meta_dir / MEMORY_WRITE_LOCK_NAME
+    return root / f".{MEMORY_WRITE_LOCK_NAME}"
+
+
+@contextlib.contextmanager
+def memory_write_lock(
+    agent_root: Path,
+    *,
+    timeout_sec: float = DEFAULT_LOCK_TIMEOUT_SEC,
+    poll_sec: float = DEFAULT_LOCK_POLL_SEC,
+):
+    """Acquire cross-process advisory `fcntl.flock` lock across active memory mutation phases."""
+    lock_path = resolve_memory_write_lock_path(agent_root)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_path, "a+", encoding="utf-8")
+    acquired = False
+    deadline = time.monotonic() + max(0.0, float(timeout_sec))
+    try:
+        while True:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except BlockingIOError as exc:
+                now = time.monotonic()
+                if now >= deadline:
+                    raise MemoryWriteLockTimeoutError(
+                        f"timed out after {timeout_sec}s waiting for {lock_path}"
+                    ) from exc
+                time.sleep(min(max(0.01, poll_sec), max(0.01, deadline - now)))
+        yield lock_path
+    finally:
+        if acquired:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        fh.close()
 
 
 def _load_compression_gate() -> Any:
@@ -225,6 +310,12 @@ def load_dream_config(agent_root: Path) -> dict[str, Any]:
     if not isinstance(max_comp_retries, int) or isinstance(max_comp_retries, bool) or max_comp_retries < 0:
         max_comp_retries = DEFAULT_MAX_COMPRESS_RETRIES
 
+    lock_timeout_raw = dream_raw.get("lock_timeout_sec", DEFAULT_LOCK_TIMEOUT_SEC)
+    if isinstance(lock_timeout_raw, bool) or not isinstance(lock_timeout_raw, (int, float)) or float(lock_timeout_raw) < 0.0:
+        lock_timeout = DEFAULT_LOCK_TIMEOUT_SEC
+    else:
+        lock_timeout = float(lock_timeout_raw)
+
     dream_runner = str(dream_raw.get("dream_runner") or "claude").strip().lower() or "claude"
     peer_bin_raw = dream_raw.get("peer_bin")
     peer_bin = str(peer_bin_raw).strip() if isinstance(peer_bin_raw, str) and peer_bin_raw.strip() else None
@@ -255,6 +346,7 @@ def load_dream_config(agent_root: Path) -> dict[str, Any]:
         "max_retention_ratio": float(max_ret),
         "dual_model_verify": dual_verify,
         "max_compress_retries": int(max_comp_retries),
+        "lock_timeout_sec": lock_timeout,
         "dream_runner": dream_runner,
         "peer_bin": peer_bin,
         "peer_model": peer_model,
@@ -546,6 +638,7 @@ def run_dream(
     dual_model_verify: bool | None = None,
     max_compress_retries: int | None = None,
     dream_runner: str | None = None,
+    lock_timeout_sec: float | None = None,
 ) -> int:
     agent_root = agent_root.expanduser().resolve()
     if not agent_root.is_dir():
@@ -562,6 +655,11 @@ def run_dream(
         cfg["max_compress_retries"]
         if max_compress_retries is None
         else max(0, int(max_compress_retries))
+    )
+    effective_lock_timeout = (
+        cfg["lock_timeout_sec"]
+        if lock_timeout_sec is None
+        else max(0.0, float(lock_timeout_sec))
     )
     effective_runner = (dream_runner or cfg["dream_runner"]).strip().lower() or "claude"
     if effective_runner not in ("claude", "agy", "gemini"):
@@ -631,6 +729,7 @@ def run_dream(
             "max_retention_ratio": cfg["max_retention_ratio"],
             "dual_model_verify": effective_dual_verify,
             "max_compress_retries": effective_max_comp_retries,
+            "memory_write_lock": str(resolve_memory_write_lock_path(agent_root)),
             "distillation_candidates": distill_candidates,
             "command": claude_base_cmd,
             "prompt": prompt,
@@ -698,6 +797,59 @@ def run_dream(
             print(f"paf dream FAILED: network {net_msg}", file=sys.stderr)
             return 1
 
+    try:
+        with memory_write_lock(agent_root, timeout_sec=effective_lock_timeout):
+            return _execute_locked_dream_phases(
+                agent_root,
+                cfg=cfg,
+                cg=cg,
+                today=today,
+                last_dream_date=last_dream_date,
+                distill_candidates=distill_candidates,
+                resolved_claude=resolved_claude,
+                effective_model=effective_model,
+                effective_dual_verify=effective_dual_verify,
+                effective_max_comp_retries=effective_max_comp_retries,
+                effective_runner=effective_runner,
+                effective_peer_bin=effective_peer_bin,
+                effective_peer_model=effective_peer_model,
+                max_attempts=max_attempts,
+                retry_delay_sec=retry_delay_sec,
+                reconcile_timeout_sec=reconcile_timeout_sec,
+                claude_timeout_sec=claude_timeout_sec,
+                hb_path=hb_path,
+                record_failure=_record_failure,
+                as_json=as_json,
+            )
+    except MemoryWriteLockTimeoutError as exc:
+        _record_failure(f"memory_write_lock_timeout:{exc}")
+        print(f"paf dream FAILED: {exc}", file=sys.stderr)
+        return 1
+
+
+def _execute_locked_dream_phases(
+    agent_root: Path,
+    *,
+    cfg: dict[str, Any],
+    cg: Any,
+    today: dt.date,
+    last_dream_date: str,
+    distill_candidates: list[str],
+    resolved_claude: str,
+    effective_model: str,
+    effective_dual_verify: bool,
+    effective_max_comp_retries: int,
+    effective_runner: str,
+    effective_peer_bin: str | None,
+    effective_peer_model: str | None,
+    max_attempts: int,
+    retry_delay_sec: int,
+    reconcile_timeout_sec: int,
+    claude_timeout_sec: int,
+    hb_path: Path,
+    record_failure: Any,
+    as_json: bool,
+) -> int:
     reconcile_rc, phase0_summary = run_reconcile(
         agent_root,
         cfg["reconcile_argv"],
@@ -768,7 +920,7 @@ def run_dream(
                 time.sleep(retry_delay_sec)
 
         if not succeeded:
-            _record_failure(last_error, attempts_used=total_attempts_used, reconcile_rc=reconcile_rc)
+            record_failure(last_error, attempts_used=total_attempts_used, reconcile_rc=reconcile_rc)
             print(f"paf dream FAILED after {total_attempts_used} attempt(s): {last_error}", file=sys.stderr)
             return 1
 
@@ -826,7 +978,7 @@ def run_dream(
                 failure_lines=failure_lines,
             )
             err_msg = "compression_verification_failed: " + "; ".join(failure_lines)
-            _record_failure(
+            record_failure(
                 err_msg,
                 attempts_used=total_attempts_used,
                 reconcile_rc=reconcile_rc,
@@ -900,6 +1052,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dream-runner", default=None, help="runner family executing dream (claude or agy)")
     parser.add_argument("--no-dual-model-verify", action="store_true", help="skip peer-model verification")
     parser.add_argument("--max-compress-retries", type=int, default=None)
+    parser.add_argument("--lock-timeout-sec", type=float, default=None, help="max wait for paf-memory-write.lock")
     parser.add_argument("--reconcile-timeout-sec", type=int, default=DEFAULT_RECONCILE_TIMEOUT_SEC)
     parser.add_argument("--claude-timeout-sec", type=int, default=DEFAULT_CLAUDE_TIMEOUT_SEC)
     parser.add_argument("--network-wait-sec", type=int, default=DEFAULT_NETWORK_WAIT_SEC)
@@ -930,6 +1083,7 @@ def main(argv: list[str] | None = None) -> int:
         dual_model_verify=False if args.no_dual_model_verify else None,
         max_compress_retries=args.max_compress_retries,
         dream_runner=args.dream_runner,
+        lock_timeout_sec=args.lock_timeout_sec,
     )
 
 
