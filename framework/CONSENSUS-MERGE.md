@@ -19,3 +19,4 @@
 ## Escalation & Model Selection
 - Escalate to Leo ONLY on `> max_rounds` deadlock (`PAUSED_FOR_CONSENSUS_TIEBREAK`), `needs_human_decision: true`, Boundary 1 exceptions, or Boundary 3 non-staging targets.
 - Start every task with `paf select-model` (`trivial`/`standard`/`complex`/`critical`) to assign `planner`, `executor`, and `reviewer` with explicit `--model` and `--effort`.
+- Keep PR diffs under ~1,200 lines to prevent executor context exhaustion; if an executor exits unchanged, apply review fixes directly.

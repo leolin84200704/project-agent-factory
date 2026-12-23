@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import difflib
 import hashlib
 import json
 import os
@@ -29,6 +30,41 @@ KIND_TO_REPO = {
 SAFE_INSTANCE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
 ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+SLUG_STOPWORDS = frozenset({
+    "a",
+    "an",
+    "and",
+    "as",
+    "at",
+    "before",
+    "after",
+    "by",
+    "for",
+    "from",
+    "in",
+    "into",
+    "is",
+    "it",
+    "just",
+    "not",
+    "of",
+    "on",
+    "or",
+    "over",
+    "that",
+    "the",
+    "their",
+    "then",
+    "this",
+    "to",
+    "via",
+    "when",
+    "while",
+    "with",
+})
+PR_BODY_TARGET_RE = re.compile(r"^-\s+\*\*Target\*\*:\s+`([^`\r\n]+)`", re.MULTILINE)
+PR_BODY_SOURCE_RE = re.compile(r"^-\s+\*\*Source\*\*:\s+([^\r\n]+)", re.MULTILINE)
+SOURCE_PATH_RE = re.compile(r"[A-Za-z0-9_./-]*\d{4}-\d{2}-\d{2}[A-Za-z0-9_./-]*\.(?:md|json|jsonl|txt|log)")
 # Match ONLY terminal hook failure lines — never the bare "[pre-push]" progress prefix
 # printed before git contacts the remote, or post-hook transport failures would never queue.
 PRE_PUSH_FAILURE_MARKERS = (
@@ -304,6 +340,127 @@ def _detect_default_branch(factory_dir: Path) -> str:
     return "main"
 
 
+def _content_tokens(text: str) -> set[str]:
+    cleaned = re.sub(r"^\[lesson:[a-z0-9-]+\]\s*", "", text.strip().lower())
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9]+", cleaned)
+        if len(tok) >= 2 and tok not in SLUG_STOPWORDS
+    }
+
+
+def _extract_body_heading(body: str) -> str:
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            return stripped.lstrip("#").strip()
+    return ""
+
+
+def _extract_source_artifacts(source: str) -> set[str]:
+    return {m.group(0).lower() for m in SOURCE_PATH_RE.finditer(source or "")}
+
+
+def find_duplicate_open_pr(
+    proposal: dict[str, Any],
+    open_prs: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Match an incoming proposal against open `lesson/<instance>/*` PRs."""
+    prefix = f"lesson/{proposal['instance']}/"
+    prop_slug = proposal["slug"].strip().lower()
+    prop_slug_tokens = _content_tokens(prop_slug)
+    prop_title_tokens = prop_slug_tokens | _content_tokens(_extract_body_heading(proposal.get("body", "")))
+    prop_target = str(proposal.get("target") or "new").strip().lower()
+    prop_sources = _extract_source_artifacts(str(proposal.get("source") or ""))
+
+    for pr in open_prs:
+        if not isinstance(pr, dict):
+            continue
+        head_ref = str(pr.get("headRefName") or "").strip()
+        if not head_ref.startswith(prefix):
+            continue
+        open_slug = head_ref[len(prefix) :].strip().lower()
+        open_title = str(pr.get("title") or "").strip()
+        open_body = str(pr.get("body") or "")
+        open_slug_tokens = _content_tokens(open_slug)
+        open_all_tokens = open_slug_tokens | _content_tokens(open_title)
+
+        target_match = PR_BODY_TARGET_RE.search(open_body)
+        open_target = target_match.group(1).strip().lower() if target_match else ""
+        source_match = PR_BODY_SOURCE_RE.search(open_body)
+        open_sources = _extract_source_artifacts(source_match.group(1) if source_match else "")
+
+        reason = ""
+        if prop_slug == open_slug or (prop_slug_tokens and prop_slug_tokens == open_slug_tokens):
+            reason = f"normalized_slug_match ({open_slug})"
+        elif prop_target != "new" and open_target == prop_target:
+            reason = f"target_file_match ({proposal['target']})"
+        else:
+            shared_slug = prop_slug_tokens & open_slug_tokens
+            min_slug_len = min(len(prop_slug_tokens), len(open_slug_tokens)) if (prop_slug_tokens and open_slug_tokens) else 0
+            slug_overlap = (len(shared_slug) / min_slug_len) if min_slug_len else 0.0
+            seq_ratio = difflib.SequenceMatcher(None, prop_slug, open_slug).ratio()
+            shared_all = prop_title_tokens & open_all_tokens
+            jaccard_all = (
+                len(shared_all) / len(prop_title_tokens | open_all_tokens)
+                if (prop_title_tokens and open_all_tokens)
+                else 0.0
+            )
+            if (len(shared_slug) >= 2 and slug_overlap >= 0.5) or seq_ratio >= 0.72 or (len(shared_all) >= 3 and jaccard_all >= 0.35):
+                reason = f"title_or_slug_similarity ({open_slug})"
+            elif prop_sources and open_sources and (prop_sources & open_sources) and shared_all:
+                shared_src = sorted(prop_sources & open_sources)[0]
+                reason = f"same_source_artifact ({shared_src})"
+
+        if reason:
+            return {
+                "number": pr.get("number"),
+                "title": open_title,
+                "branch": head_ref,
+                "pr_url": str(pr.get("url") or ""),
+                "reason": reason,
+            }
+    return None
+
+
+def _list_open_instance_prs(factory_dir: Path, gh_bin: str) -> list[dict[str, Any]]:
+    try:
+        proc = subprocess.run(
+            [
+                gh_bin,
+                "pr",
+                "list",
+                "--state",
+                "open",
+                "--limit",
+                "100",
+                "--json",
+                "number,title,headRefName,body,url",
+            ],
+            cwd=factory_dir,
+            env=_clean_git_env(),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise TransportError(f"gh pr list failed to execute: {exc}") from exc
+
+    if proc.returncode != 0:
+        raise TransportError(
+            f"gh pr list failed (exit {proc.returncode}): {(proc.stderr or proc.stdout).strip()[:300]}"
+        )
+    raw = (proc.stdout or "").strip()
+    if not raw.startswith("["):
+        return []
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
 def submit_in_ephemeral_worktree(
     factory_dir: Path,
     proposal: dict[str, Any],
@@ -338,6 +495,17 @@ def submit_in_ephemeral_worktree(
         raise TransportError(
             f"git fetch origin {default_branch} failed: {(fetch.stderr or fetch.stdout).strip()[:300]}"
         )
+
+    dup_pr = find_duplicate_open_pr(proposal, _list_open_instance_prs(factory_dir, gh_bin))
+    if dup_pr is not None:
+        return {
+            "status": "duplicate_open_pr",
+            "factory": str(factory_dir),
+            "branch": dup_pr["branch"],
+            "existing_pr": dup_pr["number"],
+            "pr_url": dup_pr["pr_url"],
+            "duplicate_reason": dup_pr["reason"],
+        }
 
     tmp_parent = Path(tempfile.mkdtemp(prefix="paf-lesson-wt-"))
     wt_dir = tmp_parent / "wt"
@@ -693,6 +861,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.as_json:
             print(json.dumps(res, indent=2))
+        elif res.get("status") == "duplicate_open_pr":
+            ref = res.get("pr_url") or f"PR #{res.get('existing_pr')}" or res["branch"]
+            print(f"LESSON_PR_ALREADY_OPEN: {ref} ({res.get('duplicate_reason')})")
         else:
             print(f"LESSON_PR_OPENED: {res['pr_url'] or res['branch']} ({res['inbox_file']})")
         return 0

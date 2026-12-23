@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import fcntl
 import importlib.util
 import io
 import json
@@ -15,6 +16,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -562,6 +565,119 @@ class TestDreamEngine(unittest.TestCase):
         hb_ok = json.loads(r_pretty.stdout)
         self.assertEqual(hb_ok["status"], "ok")
         self.assertEqual(hb_ok["attempts"], 2)
+
+    def test_memory_write_lock_resolves_git_common_dir_blocks_writers_and_times_out(self) -> None:
+        dream_engine = _load_dream_engine()
+
+        # 1. Non-git directory uses .agent-factory lock without fabricating a `.git` folder.
+        non_git = self._make_instance(style="code")
+        non_git_lock = dream_engine.resolve_memory_write_lock_path(non_git)
+        self.assertEqual(non_git_lock, non_git.resolve() / ".agent-factory" / "paf-memory-write.lock")
+        self.assertFalse((non_git / ".git").exists())
+
+        # 2. Git repo and linked git worktree share the exact same `<git_common_dir>/paf-memory-write.lock`.
+        git_repo = self._make_instance(style="personal")
+        clean_git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        clean_git_env.update({
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.test",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.test",
+        })
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=git_repo, env=clean_git_env, check=True)
+        subprocess.run(["git", "add", "."], cwd=git_repo, env=clean_git_env, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=git_repo, env=clean_git_env, check=True)
+        wt_dir = self.tmp / "linked-wt"
+        subprocess.run(
+            ["git", "worktree", "add", "-q", "-b", "wt-branch", str(wt_dir), "main"],
+            cwd=git_repo,
+            env=clean_git_env,
+            check=True,
+        )
+        repo_lock = dream_engine.resolve_memory_write_lock_path(git_repo)
+        wt_lock = dream_engine.resolve_memory_write_lock_path(wt_dir)
+        self.assertEqual(repo_lock, git_repo.resolve() / ".git" / "paf-memory-write.lock")
+        self.assertEqual(wt_lock, repo_lock)
+
+        # 3. External flock holder serializes `run_dream`, and lock stays held during `claude -p`.
+        events_file = self.tmp / "lock-events.txt"
+        probe_claude = write_executable(
+            self.tmp / "probe-lock-claude",
+            "#!/usr/bin/env python3\n"
+            "import fcntl, json\n"
+            "from pathlib import Path\n"
+            f"lp = Path({str(repo_lock)!r})\n"
+            f"ef = Path({str(events_file)!r})\n"
+            "with lp.open('a+', encoding='utf-8') as fh:\n"
+            "    try:\n"
+            "        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "        state = 'UNLOCKED_BUG'\n"
+            "    except BlockingIOError:\n"
+            "        state = 'LOCKED_OK'\n"
+            "with ef.open('a', encoding='utf-8') as out:\n"
+            "    out.write(f'claude:{state}\\n')\n"
+            "print(json.dumps({'is_error': False, 'api_error_status': None, 'result': 'ok'}))\n",
+        )
+
+        acquired_ev = threading.Event()
+
+        def _hold_external(sec: float) -> None:
+            repo_lock.parent.mkdir(parents=True, exist_ok=True)
+            with repo_lock.open("a+", encoding="utf-8") as fh:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                try:
+                    with events_file.open("a", encoding="utf-8") as out:
+                        out.write("holder:start\n")
+                    acquired_ev.set()
+                    time.sleep(sec)
+                    with events_file.open("a", encoding="utf-8") as out:
+                        out.write("holder:end\n")
+                finally:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+        holder_thread = threading.Thread(target=_hold_external, args=(0.4,))
+        holder_thread.start()
+        self.assertTrue(acquired_ev.wait(timeout=2.0))
+        res_ok = self._run_paf_dream(
+            "--dir", str(wt_dir),
+            "--claude-bin", str(probe_claude),
+            "--lock-timeout-sec", "5",
+            "--skip-network-check",
+            "--no-notify",
+            "--force",
+            "--json",
+        )
+        holder_thread.join(timeout=2.0)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+        self.assertEqual(
+            events_file.read_text(encoding="utf-8").splitlines(),
+            ["holder:start", "holder:end", "claude:LOCKED_OK"],
+        )
+
+        # Lock is released cleanly after run_dream exits.
+        with repo_lock.open("a+", encoding="utf-8") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+        # 4. Lock contention exceeding `--lock-timeout-sec` fails closed and writes failure heartbeat.
+        acquired_ev.clear()
+        holder_long = threading.Thread(target=_hold_external, args=(0.8,))
+        holder_long.start()
+        self.assertTrue(acquired_ev.wait(timeout=2.0))
+        res_to = self._run_paf_dream(
+            "--dir", str(git_repo),
+            "--claude-bin", str(probe_claude),
+            "--lock-timeout-sec", "0.15",
+            "--skip-network-check",
+            "--no-notify",
+            "--force",
+        )
+        holder_long.join(timeout=2.0)
+        self.assertEqual(res_to.returncode, 1)
+        self.assertIn("paf-memory-write.lock", res_to.stderr)
+        hb_to = json.loads((git_repo / "logs" / ".dream-heartbeat.json").read_text(encoding="utf-8"))
+        self.assertEqual(hb_to["status"], "failed")
+        self.assertIn("memory_write_lock_timeout", hb_to["error"])
 
 
 if __name__ == "__main__":
