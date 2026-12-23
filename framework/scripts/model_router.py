@@ -141,85 +141,106 @@ MODEL_CATALOG: dict[str, dict[str, Any]] = {
         "id": "claude_fable_high",
         "family": "claude",
         "cli_model": "fable",
-        "canonical_model": "claude-fable-5",
+        "canonical_model": "claude-fable-5-2",
+        "min_cli_version": "2.1.290",
         "effort": "high",
-        "display_name": "Claude Fable 5 (High)",
-        "scores": {"planning": 9.9, "coding": 9.7, "debugging": 9.8, "review": 9.8, "tool_chain": 9.7, "speed": 3.0},
+        "display_name": "Claude Fable 5.2 (High)",
+        "scores": {"planning": 9.9, "coding": 9.8, "debugging": 9.9, "review": 9.9, "tool_chain": 9.8, "speed": 3.0},
         "ttft_sec": "30-90s",
         "task_minutes": "5-12m+",
     },
     "claude_opus_xhigh": {
         "id": "claude_opus_xhigh",
         "family": "claude",
-        "cli_model": "opus",
-        "canonical_model": "claude-opus-5",
+        "cli_model": "claude-opus-5-6",
+        "canonical_model": "claude-opus-5-6",
         "effort": "xhigh",
-        "display_name": "Claude Opus 5 (XHigh)",
-        "scores": {"planning": 9.6, "coding": 9.6, "debugging": 9.6, "review": 9.6, "tool_chain": 9.6, "speed": 4.2},
+        "display_name": "Claude Opus 5.6 (XHigh)",
+        "scores": {"planning": 9.8, "coding": 9.8, "debugging": 9.8, "review": 9.8, "tool_chain": 9.8, "speed": 4.2},
         "ttft_sec": "20-45s",
         "task_minutes": "3-7m",
     },
     "claude_opus_high": {
         "id": "claude_opus_high",
         "family": "claude",
-        "cli_model": "opus",
-        "canonical_model": "claude-opus-5",
+        "cli_model": "claude-opus-5-6",
+        "canonical_model": "claude-opus-5-6",
         "effort": "high",
-        "display_name": "Claude Opus 5 (High)",
-        "scores": {"planning": 9.4, "coding": 9.5, "debugging": 9.4, "review": 9.4, "tool_chain": 9.5, "speed": 5.5},
+        "display_name": "Claude Opus 5.6 (High)",
+        "scores": {"planning": 9.6, "coding": 9.6, "debugging": 9.6, "review": 9.6, "tool_chain": 9.6, "speed": 5.5},
         "ttft_sec": "10-30s",
         "task_minutes": "2-5m",
+    },
+    "claude_opus_medium": {
+        "id": "claude_opus_medium",
+        "family": "claude",
+        "cli_model": "claude-opus-5-6",
+        "canonical_model": "claude-opus-5-6",
+        "effort": "medium",
+        "display_name": "Claude Opus 5.6 (Medium)",
+        "scores": {"planning": 9.3, "coding": 9.4, "debugging": 9.3, "review": 9.3, "tool_chain": 9.4, "speed": 7.0},
+        "ttft_sec": "5-15s",
+        "task_minutes": "1.5-3.5m",
+    },
+    "claude_opus_low": {
+        "id": "claude_opus_low",
+        "family": "claude",
+        "cli_model": "claude-opus-5-6",
+        "canonical_model": "claude-opus-5-6",
+        "effort": "low",
+        "display_name": "Claude Opus 5.6 (Low)",
+        "scores": {"planning": 9.0, "coding": 9.1, "debugging": 8.9, "review": 9.0, "tool_chain": 9.1, "speed": 8.2},
+        "ttft_sec": "3-10s",
+        "task_minutes": "45s-2m",
     },
     "claude_sonnet_high": {
         "id": "claude_sonnet_high",
         "family": "claude",
-        "cli_model": "sonnet",
-        "canonical_model": "claude-sonnet-5",
+        "cli_model": "claude-sonnet-5-6",
+        "canonical_model": "claude-sonnet-5-6",
         "effort": "high",
-        "display_name": "Claude Sonnet 5 (High)",
-        "scores": {"planning": 8.4, "coding": 8.9, "debugging": 8.4, "review": 8.5, "tool_chain": 8.7, "speed": 7.8},
+        "display_name": "Claude Sonnet 5.6 (High)",
+        "scores": {"planning": 8.8, "coding": 9.0, "debugging": 8.8, "review": 8.9, "tool_chain": 9.0, "speed": 7.4},
         "ttft_sec": "4-12s",
         "task_minutes": "1-2.5m",
     },
     "claude_sonnet_medium": {
         "id": "claude_sonnet_medium",
         "family": "claude",
-        "cli_model": "sonnet",
-        "canonical_model": "claude-sonnet-5",
+        "cli_model": "claude-sonnet-5-6",
+        "canonical_model": "claude-sonnet-5-6",
         "effort": "medium",
-        "display_name": "Claude Sonnet 5 (Medium)",
-        "scores": {"planning": 8.1, "coding": 8.7, "debugging": 8.1, "review": 8.3, "tool_chain": 8.5, "speed": 8.4},
+        "display_name": "Claude Sonnet 5.6 (Medium)",
+        "scores": {"planning": 8.5, "coding": 8.8, "debugging": 8.5, "review": 8.6, "tool_chain": 8.8, "speed": 8.4},
         "ttft_sec": "3-10s",
         "task_minutes": "45s-2m",
     },
     "claude_sonnet_low": {
         "id": "claude_sonnet_low",
         "family": "claude",
-        "cli_model": "sonnet",
-        "canonical_model": "claude-sonnet-5",
+        "cli_model": "claude-sonnet-5-6",
+        "canonical_model": "claude-sonnet-5-6",
         "effort": "low",
-        "display_name": "Claude Sonnet 5 (Low)",
-        "scores": {"planning": 7.5, "coding": 8.2, "debugging": 7.4, "review": 7.5, "tool_chain": 8.0, "speed": 9.1},
+        "display_name": "Claude Sonnet 5.6 (Low)",
+        "scores": {"planning": 8.0, "coding": 8.4, "debugging": 7.9, "review": 8.0, "tool_chain": 8.3, "speed": 9.1},
         "ttft_sec": "2-5s",
         "task_minutes": "25s-1m",
     },
     "claude_haiku_low": {
         "id": "claude_haiku_low",
         "family": "claude",
-        "cli_model": "haiku",
-        "canonical_model": "claude-haiku-4-5",
+        "cli_model": "claude-haiku-5-5",
+        "canonical_model": "claude-haiku-5-5",
         "effort": "low",
-        "display_name": "Claude Haiku 4.5 (Low)",
-        "scores": {"planning": 6.0, "coding": 6.8, "debugging": 5.8, "review": 5.8, "tool_chain": 6.5, "speed": 9.8},
+        "display_name": "Claude Haiku 5.5 (Low)",
+        "scores": {"planning": 6.8, "coding": 7.4, "debugging": 6.6, "review": 6.6, "tool_chain": 7.2, "speed": 9.8},
         "ttft_sec": "1-3s",
         "task_minutes": "15-45s",
     },
 }
 
-# Favor fast, cost-effective models by default: trivial/standard stay on Hydrogen and Sonnet (low/medium),
-# while complex/critical route Gemini to Neon (medium/high) instead of slower Argon/Carbon and keep Claude
-# on Sonnet (high) for complex and Opus (high) for critical. Carbon, Argon, Opus (XHigh), and Fable remain
-# in MODEL_CATALOG for explicit overrides or `allow_apex_reviewer`.
+# Opus 5.6 low/medium outperforms Sonnet 5.6 high at comparable or lower total cost because high effort
+# multiplies adaptive thinking tokens; standard splits Opus 5.6 (low) planning/review with Sonnet 5.6 (medium) execution.
 TIER_ROUTING_TABLE: dict[str, dict[str, dict[str, str]]] = {
     "trivial": {
         "router": {"claude": "claude_haiku_low", "gemini": "gemini_hydrogen_low"},
@@ -229,15 +250,15 @@ TIER_ROUTING_TABLE: dict[str, dict[str, dict[str, str]]] = {
     },
     "standard": {
         "router": {"claude": "claude_haiku_low", "gemini": "gemini_hydrogen_low"},
-        "planner": {"claude": "claude_sonnet_medium", "gemini": "gemini_hydrogen_medium"},
+        "planner": {"claude": "claude_opus_low", "gemini": "gemini_hydrogen_medium"},
         "executor": {"claude": "claude_sonnet_medium", "gemini": "gemini_hydrogen_medium"},
-        "reviewer": {"claude": "claude_sonnet_medium", "gemini": "gemini_hydrogen_medium"},
+        "reviewer": {"claude": "claude_opus_low", "gemini": "gemini_hydrogen_medium"},
     },
     "complex": {
         "router": {"claude": "claude_haiku_low", "gemini": "gemini_hydrogen_low"},
-        "planner": {"claude": "claude_sonnet_high", "gemini": "gemini_neon_medium"},
-        "executor": {"claude": "claude_sonnet_high", "gemini": "gemini_neon_medium"},
-        "reviewer": {"claude": "claude_sonnet_high", "gemini": "gemini_neon_medium"},
+        "planner": {"claude": "claude_opus_medium", "gemini": "gemini_neon_medium"},
+        "executor": {"claude": "claude_opus_medium", "gemini": "gemini_neon_medium"},
+        "reviewer": {"claude": "claude_opus_medium", "gemini": "gemini_neon_medium"},
     },
     "critical": {
         "router": {"claude": "claude_haiku_low", "gemini": "gemini_hydrogen_low"},
@@ -304,10 +325,20 @@ FAMILY_ALIASES = {
 }
 
 
+CLAUDE_MODEL_PREFIXES = ("claude-opus", "claude-sonnet", "claude-haiku", "claude-fable")
+
+
 def normalize_family(raw: str | None) -> str:
     if not raw:
         return ""
-    return FAMILY_ALIASES.get(raw.strip().lower(), "")
+    val = re.sub(r"[\s_]+", "-", raw.strip().lower())
+    if val in FAMILY_ALIASES:
+        return FAMILY_ALIASES[val]
+    if val.startswith(CLAUDE_MODEL_PREFIXES):
+        return "claude"
+    if val.startswith("gemini-"):
+        return "gemini"
+    return ""
 
 
 def _clamp_tier(tier: str, min_tier: Any, max_tier: Any) -> str:

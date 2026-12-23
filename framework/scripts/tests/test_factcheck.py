@@ -348,7 +348,7 @@ class DualModelTest(Base):
         code_c, r_c = self.check([c()], verify=True, author_family="gemini")
         self.assertEqual(code_c, 0, r_c)
         self.assertEqual(r_c["verification"]["router_tier"], "trivial")
-        self.assertEqual(r_c["verification"]["model"], "sonnet")
+        self.assertEqual(r_c["verification"]["model"], "claude-sonnet-5-6")
         self.assertEqual(r_c["verification"]["effort"], "low")
 
     def test_high_tier_always_runs_blind_and_audit_even_when_blind_matches(self):
@@ -402,8 +402,8 @@ class DualModelTest(Base):
         self.assertEqual(r["tier"], "high")
         self.assertEqual(r["verification"]["router_tier"], "complex")
         self.assertEqual(r["verification"]["family"], "claude")
-        self.assertEqual(r["verification"]["model"], "sonnet")
-        self.assertEqual(r["verification"]["effort"], "high")
+        self.assertEqual(r["verification"]["model"], "claude-opus-5-6")
+        self.assertEqual(r["verification"]["effort"], "medium")
 
         code_g, r_g = self.check([c()], target="db:lis_core_v7.clinic", verify=True, author_family="claude")
         self.assertEqual(code_g, 0, r_g)

@@ -929,8 +929,8 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response
         j_for_gemini = runner.resolve_judge_config(runner_backend="agy", runner_family="gemini")
         self.assertEqual(j_for_gemini.family, "claude")
         self.assertEqual(j_for_gemini.backend, "claude")
-        self.assertEqual(j_for_gemini.model, "sonnet")
-        self.assertEqual(j_for_gemini.effort, "medium")
+        self.assertEqual(j_for_gemini.model, "claude-opus-5-6")
+        self.assertEqual(j_for_gemini.effort, "low")
 
         suite = json.loads(runner.DEFAULT_SUITE_PATH.read_text(encoding="utf-8"))
         by_id = {c["id"]: c for c in suite["cases"]}
@@ -1183,12 +1183,12 @@ print(json.dumps({{"structured_output": {{"verdict": "pass", "failed_criteria": 
                 res_payload = json.loads((out_dir / "ab-benchmark-results.json").read_text(encoding="utf-8"))
                 self.assertEqual(res_payload["meta"]["backend"], "agy")
                 self.assertEqual(res_payload["meta"]["judge"]["family"], "claude")
-                self.assertEqual(res_payload["meta"]["judge"]["model"], "sonnet")
-                self.assertEqual(res_payload["meta"]["judge"]["effort"], "medium")
+                self.assertEqual(res_payload["meta"]["judge"]["model"], "claude-opus-5-6")
+                self.assertEqual(res_payload["meta"]["judge"]["effort"], "low")
                 cj_argv = json.loads(claude_judge_argv.read_text(encoding="utf-8"))
                 self.assertEqual(cj_argv[cj_argv.index("--tools") + 1], "")
-                self.assertEqual(cj_argv[cj_argv.index("--model") + 1], "sonnet")
-                self.assertEqual(cj_argv[cj_argv.index("--effort") + 1], "medium")
+                self.assertEqual(cj_argv[cj_argv.index("--model") + 1], "claude-opus-5-6")
+                self.assertEqual(cj_argv[cj_argv.index("--effort") + 1], "low")
 
                 # Default direction e2e: `--backend claude --judge` routes runner to claude and judge to agy.
                 fake_claude_runner = _write_executable(
@@ -1222,6 +1222,7 @@ print(json.dumps({{"status": "SUCCESS", "conversation_id": "conv-e2e", "response
                 self.assertEqual(rc_def, 0)
                 def_payload = json.loads((out_default / "ab-benchmark-results.json").read_text(encoding="utf-8"))
                 self.assertEqual(def_payload["meta"]["backend"], "claude")
+                self.assertEqual(def_payload["meta"]["model"], "claude-opus-5-6")
                 self.assertEqual(def_payload["meta"]["judge"]["family"], "gemini")
                 self.assertEqual(def_payload["meta"]["judge"]["backend"], "agy")
                 aj_argv = json.loads(agy_e2e_argv.read_text(encoding="utf-8"))

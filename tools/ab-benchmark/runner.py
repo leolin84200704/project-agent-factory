@@ -1645,7 +1645,7 @@ def main(argv: list[str] | None = None) -> int:
         fam_norm = normalize_runner_family(args.family, backend)
         backend = "agy" if fam_norm == "gemini" else "claude"
     runner_family = normalize_runner_family(args.family, backend)
-    model = args.model or ("opus" if backend == "claude" else "gemini-3.8-flash-high")
+    model = args.model or ("claude-opus-5-6" if backend == "claude" else "gemini-3.8-flash-high")
     effort = args.effort if args.effort else ("medium" if backend == "claude" else "")
     binary = args.binary or shutil.which(backend) or backend
     judge_cfg: JudgeConfig | None = None

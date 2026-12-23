@@ -7,7 +7,7 @@ wrapper `framework/scripts/run-dream.sh`.
 
 Usage:
   python3 tools/dream/dream_engine.py --dir /path/to/agent --dry-run
-  python3 tools/dream/dream_engine.py --dir /path/to/agent [--force] [--model opus]
+  python3 tools/dream/dream_engine.py --dir /path/to/agent [--force] [--model claude-opus-5-6]
 """
 
 from __future__ import annotations
@@ -39,7 +39,14 @@ BASE_PROMPT_PATH = TOOL_DIR / "base_prompt.md"
 COMPRESSION_GATE_PATH = TOOL_DIR / "compression_gate.py"
 MEMORY_SCORING_PATH = FACTORY_ROOT / "framework" / "scripts" / "memory_scoring.py"
 
-DEFAULT_DREAM_MODEL = "opus"
+DEFAULT_DREAM_MODEL = "claude-opus-5-6"
+DREAM_MODEL_ALIASES: dict[str, str] = {
+    "opus": "claude-opus-5-6",
+    "opus[1m]": "claude-opus-5-6",
+    "sonnet": "claude-sonnet-5-6",
+    "sonnet[1m]": "claude-sonnet-5-6",
+    "haiku": "claude-haiku-5-5",
+}
 DEFAULT_ALLOWED_TOOLS = "Read,Write,Edit,Glob,Grep,Bash"
 DEFAULT_MAX_WORKING_SET = 40
 DEFAULT_MAX_ATTEMPTS = 3
@@ -246,6 +253,14 @@ def wait_for_network(max_wait_sec: int, *, probe_url: str = NETWORK_PROBE_URL) -
         time.sleep(min(2.0, max(0.1, deadline - time.monotonic())))
 
 
+def resolve_dream_model(raw_model: str | None) -> str:
+    """Resolve dream model name, upgrading unversioned Claude short aliases to 5.6/5.5."""
+    val = (raw_model or "").strip()
+    if not val:
+        return DEFAULT_DREAM_MODEL
+    return DREAM_MODEL_ALIASES.get(val.lower(), val)
+
+
 def load_dream_config(agent_root: Path) -> dict[str, Any]:
     ms = _load_memory_scoring()
     scoring_cfg = ms.load_instance_config(agent_root)
@@ -290,7 +305,7 @@ def load_dream_config(agent_root: Path) -> dict[str, Any]:
     if isinstance(throttle_raw, int) and not isinstance(throttle_raw, bool) and throttle_raw > 0:
         throttle_hours = throttle_raw
 
-    model = str(dream_raw.get("model") or DEFAULT_DREAM_MODEL).strip() or DEFAULT_DREAM_MODEL
+    model = resolve_dream_model(str(dream_raw.get("model") or ""))
     allowed_tools = str(dream_raw.get("allowed_tools") or DEFAULT_ALLOWED_TOOLS).strip() or DEFAULT_ALLOWED_TOOLS
     allow_mcp = bool(dream_raw.get("allow_mcp", False))
     max_ws = dream_raw.get("max_working_set", DEFAULT_MAX_WORKING_SET)
@@ -649,7 +664,7 @@ def run_dream(
     today = dt.date.today()
     cfg = load_dream_config(agent_root)
     cg = _load_compression_gate()
-    effective_model = (model_override or cfg["model"]).strip() or DEFAULT_DREAM_MODEL
+    effective_model = resolve_dream_model(model_override or cfg["model"])
     effective_dual_verify = cfg["dual_model_verify"] if dual_model_verify is None else bool(dual_model_verify)
     effective_max_comp_retries = (
         cfg["max_compress_retries"]
