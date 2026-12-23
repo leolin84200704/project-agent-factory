@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -992,14 +993,29 @@ print(json.dumps({{"structured_output": out}}))
                 settings_raw = j_argv[j_argv.index("--settings") + 1]
                 settings_obj = json.loads(settings_raw)
                 denies = settings_obj["permissions"]["deny"]
-                for req_deny in ("read_file(*)", "write_file(*)", "edit_file(*)", "run_command(*)", "call_mcp_tool(*)", "invoke_subagent(*)"):
+                # Verify CLI argv wiring preserves exact-path key denies and best-effort tool denies.
+                pw = runner._paf_watcher()
+                self.assertIsNotNone(pw)
+                base_denies = json.loads(pw._agy_confinement_settings(None, allow_write=False))["permissions"]["deny"]
+                for key_deny in base_denies:
+                    self.assertIn(key_deny, denies)
+                for req_deny in (
+                    "read_file(*)",
+                    "write_file(*)",
+                    "edit_file(*)",
+                    "run_command(*)",
+                    "search_web(*)",
+                    "call_mcp_tool(*)",
+                    "invoke_subagent(*)",
+                ):
                     self.assertIn(req_deny, denies)
                 self.assertTrue(any(d.startswith("read_file(") and runner.FORBIDDEN_PATH_SEGMENT in d for d in denies))
                 self.assertTrue(any(d.startswith("list_directory(") and runner.FORBIDDEN_PATH_SEGMENT in d for d in denies))
                 self.assertFalse(any(d.startswith("Read(") for d in denies), "agy settings must not emit Claude-style Read(...) rules")
 
                 # Verify parser handles real recorded `claude --output-format json --json-schema`
-                # and `agy --output-format json --json-schema` envelope shapes.
+                # and `agy --output-format json` envelope shapes, and rejects error envelopes even
+                # when they contain a parseable pass verdict.
                 real_claude_stdout = json.dumps({
                     "type": "result",
                     "subtype": "success",
@@ -1023,6 +1039,56 @@ print(json.dumps({{"structured_output": out}}))
                     "num_turns": 1,
                 })
                 self.assertEqual(runner._extract_judge_json(real_agy_response_stdout)["verdict"], "pass")
+
+                failed_agy_env = json.dumps({
+                    "status": "FAILED",
+                    "error": "upstream cancelled",
+                    "response": json.dumps({"verdict": "pass", "failed_criteria": [], "reason": "ok"}),
+                })
+                self.assertIsNone(runner._extract_judge_json(failed_agy_env))
+                self.assertIn("status=FAILED", runner._parse_judge_output(failed_agy_env)[1])
+
+                error_claude_env = json.dumps({
+                    "type": "result",
+                    "is_error": True,
+                    "result": json.dumps({"verdict": "pass", "failed_criteria": [], "reason": "ok"}),
+                })
+                self.assertIsNone(runner._extract_judge_json(error_claude_env))
+                self.assertIn("is_error=true", runner._parse_judge_output(error_claude_env)[1])
+
+                denied_agy_env = json.dumps({
+                    "status": "SUCCESS",
+                    "denied_actions": [{"action": "search_web", "display_name": "query"}],
+                    "response": json.dumps({"verdict": "pass", "failed_criteria": [], "reason": "ok"}),
+                })
+                self.assertIsNone(runner._extract_judge_json(denied_agy_env))
+                self.assertIn("denied_actions", runner._parse_judge_output(denied_agy_env)[1])
+
+                for label, payload_str, err_substr in (
+                    ("failed_status", failed_agy_env, "status=FAILED"),
+                    ("is_error_true", error_claude_env, "is_error=true"),
+                    ("denied_actions", denied_agy_env, "denied_actions"),
+                ):
+                    bad_env_bin = _write_executable(
+                        root / f"fake_judge_{label}",
+                        f"""#!{sys.executable}
+print({payload_str!r})
+""",
+                    )
+                    bad_cfg = runner.resolve_judge_config(
+                        runner_backend="claude",
+                        judge_binary=str(bad_env_bin),
+                    )
+                    ok_e, _, v_e, _, err_e = runner.grade_case_response(
+                        quoted_refutation,
+                        iic03,
+                        judge_cfg=bad_cfg,
+                        timeout_sec=30,
+                        retry_delay_sec=0.0,
+                    )
+                    self.assertFalse(ok_e, label)
+                    self.assertEqual(v_e, "error", label)
+                    self.assertIn(err_substr, err_e, label)
 
                 # Missing hard entity (`America/New_York` omitted) fails fast BEFORE judge excuses it.
                 missing_entity = quoted_refutation.replace("America/New_York", "Eastern Time")
@@ -1138,7 +1204,7 @@ print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "r
                     f"""#!{sys.executable}
 import json, pathlib, sys
 pathlib.Path({str(agy_e2e_argv)!r}).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
-print(json.dumps({{"status": "COMPLETED", "conversation_id": "conv-e2e", "response": json.dumps({{"verdict": "pass", "failed_criteria": [], "reason": "Approved by agy judge."}})}}))
+print(json.dumps({{"status": "SUCCESS", "conversation_id": "conv-e2e", "response": json.dumps({{"verdict": "pass", "failed_criteria": [], "reason": "Approved by agy judge."}})}}))
 """,
                 )
                 out_default = root / "out_e2e_default"
@@ -1164,12 +1230,167 @@ print(json.dumps({{"status": "COMPLETED", "conversation_id": "conv-e2e", "respon
                 self.assertNotIn("--json-schema", aj_argv)
                 aj_settings = json.loads(aj_argv[aj_argv.index("--settings") + 1])
                 self.assertIn("read_file(*)", aj_settings["permissions"]["deny"])
+                self.assertIn("search_web(*)", aj_settings["permissions"]["deny"])
                 self.assertIn("run_command(*)", aj_settings["permissions"]["deny"])
             finally:
                 if prev_lock is None:
                     os.environ.pop("PAF_AGY_LOCK", None)
                 else:
                     os.environ["PAF_AGY_LOCK"] = prev_lock
+
+    def test_agy_judge_slot_contention_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ab-judge-slot-") as tmp:
+            root = Path(tmp)
+            lock_path = root / "busy-agy.lock"
+            prev_lock = os.environ.get("PAF_AGY_LOCK")
+            os.environ["PAF_AGY_LOCK"] = str(lock_path)
+            fake_agy = _write_executable(
+                root / "fake_agy_unused",
+                f"#!{sys.executable}\nimport sys; sys.exit(0)\n",
+            )
+            case = {
+                "id": "c_slot",
+                "repo": "r1",
+                "title": "Slot contention",
+                "prompt": "Check",
+                "assertions": [{"name": "a", "type": "regex_match", "pattern": "ok"}],
+            }
+            j_cfg = runner.resolve_judge_config(
+                runner_backend="claude",
+                judge_binary=str(fake_agy),
+            )
+            try:
+                with open(lock_path, "a+") as holder:
+                    fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    try:
+                        passed, fails, _, err = runner.run_semantic_judge(
+                            case=case,
+                            candidate_text="ok",
+                            judge_cfg=j_cfg,
+                            timeout_sec=30,
+                            retry_delay_sec=0.0,
+                            slot_wait_sec=0.0,
+                        )
+                    finally:
+                        fcntl.flock(holder, fcntl.LOCK_UN)
+            finally:
+                if prev_lock is None:
+                    os.environ.pop("PAF_AGY_LOCK", None)
+                else:
+                    os.environ["PAF_AGY_LOCK"] = prev_lock
+            self.assertFalse(passed)
+            self.assertIn("agy queue", err)
+            self.assertTrue(any("agy queue" in f for f in fails))
+
+    def test_ablation_check_with_judge_surfaces_leaks_and_short_circuits_hard_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ab-abl-judge-") as tmp:
+            root = Path(tmp)
+            _, s1, s2 = _make_git_repo(root / "repos", "repo1")
+            prev_lock = os.environ.get("PAF_AGY_LOCK")
+            os.environ["PAF_AGY_LOCK"] = str(root / "agy-abl.lock")
+            judge_calls = root / "judge_calls.jsonl"
+            fake_claude_runner = _write_executable(
+                root / "fake_claude_abl",
+                f"""#!{sys.executable}
+import json, os, pathlib, sys
+files = sorted(p.name for p in pathlib.Path(os.getcwd()).iterdir())
+prompt = sys.argv[-1]
+is_ablation = "README.md" not in files
+if "CASE_SECRET" in prompt:
+    ans = "GENERIC_NO_ENTITY" if is_ablation else "REPO_SECRET_99 detailed explanation"
+else:
+    ans = "PUBLIC_FACT_11 generic explanation"
+turns = 1 if is_ablation else 2
+print(json.dumps({{
+    "is_error": False,
+    "num_turns": turns,
+    "total_cost_usd": 0.01,
+    "duration_ms": 150,
+    "result": ans,
+    "usage": {{"input_tokens": 50, "output_tokens": 10}},
+}}))
+""",
+            )
+            fake_agy_judge = _write_executable(
+                root / "fake_agy_abl_judge",
+                f"""#!{sys.executable}
+import json, pathlib, sys
+prompt = [a for a in sys.argv[1:] if a.startswith("-p=")][0]
+with pathlib.Path({str(judge_calls)!r}).open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{"has_secret": "c_abl_secret" in prompt, "has_leak": "c_abl_leak" in prompt}}) + "\\n")
+print(json.dumps({{
+    "status": "SUCCESS",
+    "response": json.dumps({{"verdict": "pass", "failed_criteria": [], "reason": "ok"}}),
+}}))
+""",
+            )
+            suite = {
+                "prompt_prefix": "Read.",
+                "repos": {"repo1": {"repo_path": "repo1", "before_ref": s1, "after_ref": s2, "suite_group": "batch2"}},
+                "cases": [
+                    {
+                        "id": "c_abl_secret",
+                        "repo": "repo1",
+                        "suite_group": "batch2",
+                        "kind": "llm",
+                        "title": "Secret entity case",
+                        "prompt": "CASE_SECRET question",
+                        "assertions": [
+                            {"name": "ent", "type": "regex_match", "hard_entity": True, "pattern": "REPO_SECRET_99"},
+                        ],
+                        "negative_example": "GENERIC_NO_ENTITY",
+                        "positive_example": "REPO_SECRET_99",
+                    },
+                    {
+                        "id": "c_abl_leak",
+                        "repo": "repo1",
+                        "suite_group": "batch2",
+                        "kind": "llm",
+                        "title": "Leaky prior case",
+                        "prompt": "CASE_LEAK question",
+                        "assertions": [
+                            {"name": "pub", "type": "regex_match", "hard_entity": True, "pattern": "PUBLIC_FACT_11"},
+                        ],
+                        "negative_example": "wrong",
+                        "positive_example": "PUBLIC_FACT_11",
+                    },
+                ],
+            }
+            sf = root / "suite.json"
+            sf.write_text(json.dumps(suite), encoding="utf-8")
+            out_dir = root / "out_abl_judge"
+            try:
+                rc = runner.main([
+                    "--suite", str(sf),
+                    "--backend", "claude",
+                    "--binary", str(fake_claude_runner),
+                    "--judge",
+                    "--judge-binary", str(fake_agy_judge),
+                    "--ablation-check",
+                    "--repos-root", str(root / "repos"),
+                    "--worktree-root", str(root / "wt"),
+                    "--output-dir", str(out_dir),
+                    "--retry-delay", "0",
+                ])
+            finally:
+                if prev_lock is None:
+                    os.environ.pop("PAF_AGY_LOCK", None)
+                else:
+                    os.environ["PAF_AGY_LOCK"] = prev_lock
+            self.assertEqual(rc, 0)
+            payload = json.loads((out_dir / "ab-benchmark-results.json").read_text(encoding="utf-8"))
+            abl = payload["summary"]["ablation"]
+            self.assertEqual(abl["cases"], 2)
+            self.assertEqual(abl["rejected"], 1)
+            self.assertEqual(abl["passed"], 1)
+            self.assertEqual(abl["leaked_case_ids"], ["c_abl_leak"])
+            secret_abl = [r for r in payload["runs"] if r["case_id"] == "c_abl_secret" and r["arm"] == "ablation"][0]
+            self.assertEqual(secret_abl["judge_verdict"], "skipped_hard_fail")
+            # Judge was called for before+after of both cases plus ablation of c_abl_leak (5 total, skipping c_abl_secret ablation).
+            recorded = [json.loads(line) for line in judge_calls.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(recorded), 5)
+            self.assertEqual(sum(1 for r in recorded if r["has_secret"]), 2)
+            self.assertEqual(sum(1 for r in recorded if r["has_leak"]), 3)
 
 
 if __name__ == "__main__":

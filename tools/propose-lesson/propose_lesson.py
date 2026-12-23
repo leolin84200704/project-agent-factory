@@ -395,24 +395,25 @@ def find_duplicate_open_pr(
         slug_overlap = (len(shared_slug) / min_slug_len) if min_slug_len else 0.0
         seq_ratio = difflib.SequenceMatcher(None, prop_slug, open_slug).ratio()
         shared_all = prop_title_tokens & open_all_tokens
-        jaccard_all = (
-            len(shared_all) / len(prop_title_tokens | open_all_tokens)
-            if (prop_title_tokens and open_all_tokens)
-            else 0.0
-        )
+        union_all = prop_title_tokens | open_all_tokens
+        jaccard_all = (len(shared_all) / len(union_all)) if union_all else 0.0
+        min_all_len = min(len(prop_title_tokens), len(open_all_tokens)) if (prop_title_tokens and open_all_tokens) else 0
+        all_overlap = (len(shared_all) / min_all_len) if min_all_len else 0.0
         shared_sources = prop_sources & open_sources
+        has_topic_overlap = (
+            (len(shared_all) >= 2 and (jaccard_all >= 0.20 or all_overlap >= 0.34))
+            or seq_ratio >= 0.55
+        )
 
         reason = ""
         if prop_slug == open_slug or (prop_slug_tokens and prop_slug_tokens == open_slug_tokens):
             reason = f"normalized_slug_match ({open_slug})"
         elif (len(shared_slug) >= 2 and slug_overlap >= 0.5) or seq_ratio >= 0.72 or (len(shared_all) >= 3 and jaccard_all >= 0.35):
             reason = f"title_or_slug_similarity ({open_slug})"
-        elif shared_sources and shared_all:
+        elif shared_sources and has_topic_overlap:
             shared_src = sorted(shared_sources)[0]
             reason = f"same_source_artifact ({shared_src})"
-        elif prop_target != "new" and open_target == prop_target and (
-            len(shared_all) >= 2 or seq_ratio >= 0.55 or bool(shared_sources)
-        ):
+        elif prop_target != "new" and open_target == prop_target and has_topic_overlap:
             reason = f"same_target_with_topic_overlap ({proposal['target']})"
 
         if reason:

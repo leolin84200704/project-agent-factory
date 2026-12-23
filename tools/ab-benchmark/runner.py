@@ -327,7 +327,9 @@ def build_case_rubric(case: dict[str, Any]) -> list[str]:
     return criteria
 
 
-def _extract_judge_json(stdout: str) -> dict[str, Any] | None:
+def _parse_judge_output(stdout: str) -> tuple[dict[str, Any] | None, str]:
+    """Extract judge verdict dict and fail closed on CLI error or denied-action envelopes."""
+
     def _try_parse(raw_str: str) -> dict[str, Any] | None:
         s = (raw_str or "").strip()
         if not s:
@@ -355,27 +357,50 @@ def _extract_judge_json(stdout: str) -> dict[str, Any] | None:
 
     outer = _try_parse(stdout)
     if outer is None:
-        return None
+        return None, ""
+    if outer.get("is_error") is True:
+        detail = str(outer.get("result") or outer.get("error") or "").strip()[:200]
+        return None, f"envelope is_error=true: {detail}" if detail else "envelope is_error=true"
+    api_err = outer.get("api_error_status")
+    if api_err:
+        return None, f"envelope api_error_status={api_err}"
+    status_raw = outer.get("status")
+    if isinstance(status_raw, str) and status_raw.strip() and status_raw.strip().upper() != "SUCCESS":
+        detail = str(outer.get("error") or "").strip()[:200]
+        return None, (
+            f"envelope status={status_raw.strip()}: {detail}"
+            if detail
+            else f"envelope status={status_raw.strip()}"
+        )
+    denied_actions = outer.get("denied_actions")
+    if isinstance(denied_actions, list) and denied_actions:
+        return None, f"envelope denied_actions={denied_actions!r}"[:240]
+
     if "verdict" in outer and "failed_criteria" in outer:
-        return outer
+        return outer, ""
     if isinstance(outer.get("structured_output"), dict):
-        return outer["structured_output"]
+        return outer["structured_output"], ""
     for key in ("result", "response"):
         val = outer.get(key)
         if isinstance(val, dict):
             if "verdict" in val:
-                return val
+                return val, ""
             if isinstance(val.get("structured_output"), dict):
-                return val["structured_output"]
+                return val["structured_output"], ""
             if isinstance(val.get("response"), str):
                 nested = _try_parse(val["response"])
                 if nested is not None and "verdict" in nested:
-                    return nested
+                    return nested, ""
         elif isinstance(val, str):
             nested = _try_parse(val)
             if nested is not None and "verdict" in nested:
-                return nested
-    return None
+                return nested, ""
+    return None, ""
+
+
+def _extract_judge_json(stdout: str) -> dict[str, Any] | None:
+    parsed, _ = _parse_judge_output(stdout)
+    return parsed
 
 
 def _agy_judge_settings() -> str:
@@ -389,8 +414,10 @@ def _agy_judge_settings() -> str:
                     deny.append(rule)
         except Exception:
             pass
-    # Tool-less judge confinement in agy permission schema: deny all file/shell/web/MCP/subagent tools
-    # unconditionally plus explicit private-repo paths (raw + resolved).
+    # Verified agy isolation comes from `--sandbox`, an empty temp cwd, and exact-path key denies
+    # inherited from `paf_watcher._agy_confinement_settings`. Wildcard tool/path denies below are
+    # best-effort only: agy has no `--tools ""` flag, wildcard deny syntax is unverified on this
+    # CLI build, and a deny list is enumerable-incomplete by construction.
     tool_denies = [
         "read_file(*)",
         "write_file(*)",
@@ -422,11 +449,12 @@ def run_semantic_judge(
     judge_cfg: JudgeConfig,
     timeout_sec: int,
     retry_delay_sec: float = 5.0,
+    slot_wait_sec: float | None = None,
 ) -> tuple[bool, list[str], str, str]:
-    """Evaluate `candidate_text` with an opposite-family tool-less rubric judge.
+    """Evaluate `candidate_text` with an opposite-family semantic rubric judge.
 
-    Returns `(passed, failed_items, judge_reason, execution_error)`. Fails closed on any
-    CLI error, timeout, malformed JSON, or contradictory pass-with-failures payload.
+    Claude judge enforces `--tools ""` (tool-less); agy judge uses `--sandbox`, empty cwd, and
+    best-effort denies. Fails closed on CLI, envelope, timeout, or schema errors.
     """
     rubric_lines = build_case_rubric(case)
     pos_ex = str(case.get("positive_example") or "").strip()
@@ -516,12 +544,13 @@ def run_semantic_judge(
         return False, [err], "", err
 
     pw = _paf_watcher()
+    eff_slot_wait = max(60.0, float(timeout_sec)) if slot_wait_sec is None else max(0.0, float(slot_wait_sec))
     last_err = ""
     for attempt in range(2):
         try:
             with tempfile.TemporaryDirectory(prefix="paf-ab-judge-") as empty_dir:
                 slot_ctx = (
-                    pw._agy_slot(max_wait_sec=max(60, timeout_sec))
+                    pw._agy_slot(max_wait_sec=eff_slot_wait)
                     if (judge_cfg.backend == "agy" and pw is not None and hasattr(pw, "_agy_slot"))
                     else contextlib.nullcontext()
                 )
@@ -554,7 +583,14 @@ def run_semantic_judge(
                 continue
             break
 
-        parsed = _extract_judge_json(proc.stdout)
+        parsed, env_err = _parse_judge_output(proc.stdout)
+        if env_err:
+            last_err = f"judge error ({judge_cfg.family}): {env_err}"
+            if attempt == 0 and TRANSIENT_ERROR_RE.search(f"{env_err}\n{combined}"):
+                if retry_delay_sec > 0:
+                    time.sleep(retry_delay_sec)
+                continue
+            break
         if parsed is None:
             last_err = f"judge error ({judge_cfg.family}): unparsable JSON output"
             if attempt == 0 and TRANSIENT_ERROR_RE.search(combined):

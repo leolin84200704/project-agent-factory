@@ -519,6 +519,19 @@ class TestProposeLesson(unittest.TestCase):
                         "- **Source**: journal/2026-12-15-mba306-final-exam.md (2026-12-15)\n"
                     ),
                 },
+                {
+                    "number": 161,
+                    "title": "[lesson:humphreys-agent] docx-renderer-profile-missing",
+                    "headRefName": "lesson/humphreys-agent/docx-renderer-profile-missing",
+                    "url": "https://example.test/pr/161",
+                    "body": (
+                        "Automated lesson proposal.\n\n"
+                        "- **Kind**: `runtime-rule`\n"
+                        "- **Instance**: `humphreys-agent`\n"
+                        "- **Target**: `new`\n"
+                        "- **Source**: journal/2026-12-21-docx-tables.md (2026-12-21)\n"
+                    ),
+                },
             ]),
             encoding="utf-8",
         )
@@ -540,6 +553,8 @@ class TestProposeLesson(unittest.TestCase):
         )
         smart_gh.chmod(0o755)
 
+        outbox_dedup = self.tmp / "outbox-dedup"
+
         body_162 = self.tmp / "lesson-162.md"
         body_162.write_text("# Read latest thread message before reporting completeness\n\nDetails.\n", encoding="utf-8")
         r_162 = self._run(
@@ -551,6 +566,7 @@ class TestProposeLesson(unittest.TestCase):
             "--provenance-untrusted", "no",
             "--body-file", str(body_162),
             "--factory-dir", str(repo),
+            "--outbox-dir", str(outbox_dedup),
             "--gh-bin", str(smart_gh),
             "--json",
         )
@@ -558,12 +574,14 @@ class TestProposeLesson(unittest.TestCase):
         out_162 = json.loads(r_162.stdout)
         self.assertEqual(out_162["status"], "duplicate_open_pr")
         self.assertEqual(out_162["existing_pr"], 159)
+        self.assertTrue(out_162["duplicate_reason"].startswith("title_or_slug_similarity"))
         dedup_162 = Path(out_162["dedup_record"])
         self.assertTrue(dedup_162.is_file(), "deduplicated proposal must be preserved on disk")
         self.assertIn("Read latest thread message before reporting completeness", dedup_162.read_text(encoding="utf-8"))
 
+        # Same source artifact with >=2 overlapping topic tokens deduplicates via same_source_artifact.
         body_163 = self.tmp / "lesson-163.md"
-        body_163.write_text("# Verify the claim not just the citation\n\nDetails.\n", encoding="utf-8")
+        body_163.write_text("# Verify claim output not just citation\n\nDetails.\n", encoding="utf-8")
         r_163 = self._run(
             "--kind", "runtime-rule",
             "--instance", "humphreys-agent",
@@ -573,6 +591,7 @@ class TestProposeLesson(unittest.TestCase):
             "--provenance-untrusted", "no",
             "--body-file", str(body_163),
             "--factory-dir", str(repo),
+            "--outbox-dir", str(outbox_dedup),
             "--gh-bin", str(smart_gh),
             "--json",
         )
@@ -580,20 +599,22 @@ class TestProposeLesson(unittest.TestCase):
         out_163 = json.loads(r_163.stdout)
         self.assertEqual(out_163["status"], "duplicate_open_pr")
         self.assertEqual(out_163["existing_pr"], 160)
+        self.assertTrue(out_163["duplicate_reason"].startswith("same_source_artifact"))
         self.assertTrue(Path(out_163["dedup_record"]).is_file())
 
-        # Related topic targeting the same file deduplicates and preserves its body.
+        # Related topic targeting the same file from a different journal deduplicates via same_target_with_topic_overlap.
         body_same_topic = self.tmp / "lesson-same-topic.md"
-        body_same_topic.write_text("# Cross check verify output before accepting\n\nDetails.\n", encoding="utf-8")
+        body_same_topic.write_text("# Audit output before accepting\n\nDetails.\n", encoding="utf-8")
         r_same_topic = self._run(
             "--kind", "runtime-rule",
             "--instance", "humphreys-agent",
-            "--slug", "recheck-cross-output-accepting",
+            "--slug", "confirm-draft-citation-output",
             "--source", "journal/2026-12-20-review.md",
             "--target", "FACT-CHECK.md",
             "--provenance-untrusted", "no",
             "--body-file", str(body_same_topic),
             "--factory-dir", str(repo),
+            "--outbox-dir", str(outbox_dedup),
             "--gh-bin", str(smart_gh),
             "--json",
         )
@@ -601,6 +622,7 @@ class TestProposeLesson(unittest.TestCase):
         out_same_topic = json.loads(r_same_topic.stdout)
         self.assertEqual(out_same_topic["status"], "duplicate_open_pr")
         self.assertEqual(out_same_topic["existing_pr"], 160)
+        self.assertTrue(out_same_topic["duplicate_reason"].startswith("same_target_with_topic_overlap"))
         self.assertTrue(Path(out_same_topic["dedup_record"]).is_file())
 
         # None of the 3 duplicate retries pushed a remote branch.
@@ -613,14 +635,15 @@ class TestProposeLesson(unittest.TestCase):
         ).stdout
         self.assertNotIn("lesson/humphreys-agent/", remote_heads)
 
-        # Distinct unrelated lesson targeting the SAME file (FACT-CHECK.md) must NOT be suppressed.
+        # Distinct unrelated lesson sharing BOTH the same source journal and same target (FACT-CHECK.md)
+        # must NOT be suppressed when topic tokens do not overlap.
         body_unrelated_same_target = self.tmp / "lesson-unrelated-target.md"
         body_unrelated_same_target.write_text("# Calibrate negative SQL controls against known rows\n\nDetails.\n", encoding="utf-8")
         r_unrelated_same_target = self._run(
             "--kind", "runtime-rule",
             "--instance", "humphreys-agent",
             "--slug", "calibrate-negative-sql-controls",
-            "--source", "journal/2026-12-20-sql-controls.md",
+            "--source", "journal/2026-12-15-mba306-final-exam.md",
             "--target", "FACT-CHECK.md",
             "--provenance-untrusted", "no",
             "--body-file", str(body_unrelated_same_target),
@@ -631,14 +654,33 @@ class TestProposeLesson(unittest.TestCase):
         self.assertEqual(r_unrelated_same_target.returncode, 0, r_unrelated_same_target.stdout + r_unrelated_same_target.stderr)
         self.assertEqual(json.loads(r_unrelated_same_target.stdout)["status"], "pr_opened")
 
-        # Distinct lesson from the same instance with unrelated slug, source, and target='new' opens cleanly.
-        body_distinct = self.tmp / "lesson-distinct.md"
-        body_distinct.write_text("# Pin docx table column widths explicitly\n\nDetails.\n", encoding="utf-8")
-        r_distinct = self._run(
+        # Distinct lesson extracted from the SAME dream journal sharing only one generic token (`docx`)
+        # with open PR #161 (`docx-renderer-profile-missing`) must NOT be suppressed.
+        body_same_source_distinct = self.tmp / "lesson-same-source-distinct.md"
+        body_same_source_distinct.write_text("# Pin docx table column widths explicitly\n\nDetails.\n", encoding="utf-8")
+        r_same_source_distinct = self._run(
             "--kind", "runtime-rule",
             "--instance", "humphreys-agent",
             "--slug", "pin-docx-table-column-widths",
             "--source", "journal/2026-12-21-docx-tables.md",
+            "--target", "new",
+            "--provenance-untrusted", "no",
+            "--body-file", str(body_same_source_distinct),
+            "--factory-dir", str(repo),
+            "--gh-bin", str(smart_gh),
+            "--json",
+        )
+        self.assertEqual(r_same_source_distinct.returncode, 0, r_same_source_distinct.stdout + r_same_source_distinct.stderr)
+        self.assertEqual(json.loads(r_same_source_distinct.stdout)["status"], "pr_opened")
+
+        # Distinct lesson from a separate journal with unrelated slug/target also opens cleanly.
+        body_distinct = self.tmp / "lesson-distinct.md"
+        body_distinct.write_text("# Enforce UTC cutoff for export snapshots\n\nDetails.\n", encoding="utf-8")
+        r_distinct = self._run(
+            "--kind", "runtime-rule",
+            "--instance", "humphreys-agent",
+            "--slug", "enforce-utc-cutoff-for-exports",
+            "--source", "journal/2026-12-22-exports.md",
             "--target", "new",
             "--provenance-untrusted", "no",
             "--body-file", str(body_distinct),
