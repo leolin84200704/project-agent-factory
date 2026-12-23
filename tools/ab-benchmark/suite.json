@@ -30,7 +30,7 @@
     "humphreys-agent": {
       "repo_path": "${PAF_REPOS_ROOT}/humphreys-agent",
       "before_ref": "9bbbcfaaafdc664c79fe1be66eed5e16293b4f6a",
-      "after_ref": "4e66fb627ab859059ad8179ad371028cd93752ec",
+      "after_ref": "3802d137c4c71457eb7963364cf6863ea066fb95",
       "suite_group": "batch2"
     },
     "industry-intel-code-agent": {
