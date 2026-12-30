@@ -279,10 +279,20 @@ def classify_source(source: str, registry: dict[str, Any] | None) -> tuple[str, 
         for ent in registry.get("entities", []) for a in ent.get("authoritative", [])
     )
     cited_tables = table_level_refs(source)
+    own_or_parent = {
+        an for ent in registry.get("entities", []) for a in ent.get("authoritative", [])
+        if (an := norm_source(a.get("source", ""))) and (ns == an or ns.startswith(an + "."))
+    }
+    both_roles = ""
     for ent in registry.get("entities", []):
         for d in ent.get("derived", []):
             dn = norm_source(d.get("source", ""))
             if not dn:
+                continue
+            # One table can be the system of record for one entity and a derived copy for another.
+            # The claim does not name its entity, so the conflict goes to the audit step as a note.
+            if dn in own_or_parent:
+                both_roles = f"also derived for '{ent.get('entity', '')}' ({d.get('note', '')})"
                 continue
             # A table cited without a column is ambiguous when the registry marks a column of that
             # table as derived; it fails unless the registry lists that exact source as authoritative.
@@ -295,7 +305,10 @@ def classify_source(source: str, registry: dict[str, Any] | None) -> tuple[str, 
     for ent in registry.get("entities", []):
         for a in ent.get("authoritative", []):
             if norm_source(a.get("source", "")) == ns or (source_tables(a.get("source", "")) & tables):
-                return "authoritative", ent.get("entity", "")
+                if both_roles and norm_source(a.get("source", "")) not in own_or_parent:
+                    continue
+                entity = ent.get("entity", "")
+                return "authoritative", f"{entity}; {both_roles}" if both_roles else entity
     return "unregistered", "source is not in the registry; the audit step judges it"
 
 
@@ -416,7 +429,7 @@ def check_claim(claim: dict[str, Any], timeout: int, cwd: Path | None, registry:
         result["source_status"] = status
         if status == "derived":
             problems.append(f"source is not ground truth: {detail}")
-        elif status == "unregistered":
+        elif status == "unregistered" or (status == "authoritative" and "; also derived for " in detail):
             result["notes"].append(detail)
 
     cmd = claim.get("command")
