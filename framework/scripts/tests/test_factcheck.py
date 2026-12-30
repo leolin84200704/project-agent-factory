@@ -225,6 +225,30 @@ class RegistryTest(Base):
         reg["entities"].append({"entity": "integration", "authoritative": [{"source": "lis_emr.ehr_integrations"}]})
         self.assertEqual(fc.classify_source("lis_emr.ehr_integrations", reg)[0], "authoritative")
 
+    def test_source_authoritative_for_one_entity_and_derived_for_another_passes_with_a_note(self):
+        reg = json.loads(json.dumps(REGISTRY))
+        reg["entities"].append({
+            "entity": "orders", "authoritative": [{"source": "core.order_info"}],
+            "derived": [{"source": "lis_emr.hl7_file_input", "note": "one channel only"}],
+        })
+        reg["entities"].append({"entity": "inbound files", "authoritative": [{"source": "lis_emr.hl7_file_input"}]})
+        status, detail = fc.classify_source("lis_emr.hl7_file_input", reg)
+        self.assertEqual(status, "authoritative")
+        self.assertIn("inbound files", detail)
+        self.assertIn("also derived for 'orders' (one channel only)", detail)
+        self.assertEqual(fc.classify_source("lis_emr.hl7_file_input.last_error", reg)[0], "authoritative")
+        code, r = self.check([c(source="lis_emr.hl7_file_input")], registry=reg)
+        self.assertEqual(code, 0)
+        self.assertTrue(any("also derived for 'orders'" in n for n in r["claims"][0]["notes"]))
+
+    def test_source_derived_only_still_fails_when_another_table_is_authoritative(self):
+        reg = json.loads(json.dumps(REGISTRY))
+        reg["entities"].append({
+            "entity": "orders", "authoritative": [{"source": "core.order_info"}],
+            "derived": [{"source": "lis_emr.hl7_file_input", "note": "one channel only"}],
+        })
+        self.assertEqual(fc.classify_source("lis_emr.hl7_file_input", reg)[0], "derived")
+
 
 class SourceMatchTest(unittest.TestCase):
     def test_tables(self):
